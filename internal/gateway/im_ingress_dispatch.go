@@ -451,14 +451,16 @@ func (s *IngressService) dispatchRoute(id im.ChatIdentity) {
 				s.finish(rec, "expired", "control_parameters_unavailable")
 				continue
 			}
-			cmd := commandForIncomingMessage(control.message)
+			cmd := capturedIngressCommand(control.message, control.target)
 			query := cmd.Type == "status" || cmd.Type == "todos" || cmd.Type == "sessions" ||
 				(cmd.Type == "role" && strings.TrimSpace(cmd.Content) == "") ||
 				(!control.message.ForceText && strings.TrimSpace(control.message.Text) == "/help" && control.message.InternalAction == nil)
 			if unknown && cmd.Type == "takeover" && cmd.Action == "status" && control.target != nil && control.target.TransferID != "" {
 				query = s.canRecoverIngressTakeover(rec, control.target.TransferID, records)
 			}
-			if unknown && !query && cmd.Type != "cancel" && cmd.Type != "bind" && !s.canRetryIngressQuestion(control, records) {
+			replacement := unknown && (cmd.Type == "new" || cmd.Type == "resume") && control.target != nil && control.target.TransferID != "" &&
+				s.canRecoverIngressTakeover(rec, control.target.TransferID, records)
+			if unknown && !query && !replacement && cmd.Type != "cancel" && cmd.Type != "bind" && !s.canRetryIngressQuestion(control, records) {
 				s.finish(rec, "rejected", "route_outcome_unknown")
 				s.router.enqueueIngressDispatchDiagnostic(control.message, DispatchResult{"rejected", "route_outcome_unknown"})
 				continue

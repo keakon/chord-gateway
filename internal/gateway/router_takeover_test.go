@@ -100,6 +100,38 @@ func TestTransferGuardsRouterMessagesRemindersAndOldCardsAfterRestart(t *testing
 	}
 }
 
+func TestActivatedTransferPinMismatchGuidesExplicitRecovery(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := &config.Config{
+		IMs:        []config.IMAdapterConfig{{Wechat: &config.WechatConfig{ChatBindings: map[string]string{"chat": "test"}}}},
+		ChordPath:  "/missing-test-binary",
+		Workspaces: []config.Workspace{{ID: "test", Path: workspace}},
+	}
+	m := newTestChordManager(cfg)
+	stateDir := t.TempDir()
+	m.transfers = newSessionTransferStore(stateDir)
+	m.pins = newSessionPinStore(stateDir)
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	record := takeoverTestRecord("released")
+	record.Direction, record.Status.TargetKind = "incoming", "gateway"
+	record.Status.State, record.Status.Workspace = transferStateActivated, workspace
+	record.BindingInstanceID = record.Status.TargetInstanceID
+	if err := m.transfers.update(key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	r := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "wechat"}
+	r.SetAdapter(adapter)
+	t.Cleanup(r.Close)
+
+	r.handleChordCommand(&config.Workspace{ID: "test", Path: workspace}, "chat", im.IMCommand{Type: "status"}, "wechat", nil)
+	messages := adapter.sentMessages()
+	if len(messages) != 1 || !strings.Contains(messages[0].text, "/takeover status") ||
+		!strings.Contains(messages[0].text, "/new") || !strings.Contains(messages[0].text, "/resume") {
+		t.Fatalf("recovery guidance = %#v", messages)
+	}
+}
+
 func TestTakeoverObserverUnknownOutcomeRetainsOriginalTransfer(t *testing.T) {
 	m := newTestChordManager(testConfig())
 	m.transfers = newSessionTransferStore(t.TempDir())

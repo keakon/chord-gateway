@@ -167,7 +167,7 @@ func TestChordTakeoverContract_PreflightRejectsWithoutBlockingChat(t *testing.T)
 	}
 }
 
-func TestChordTakeoverContract_TUISourceRestoresPausedIntoGateway(t *testing.T) {
+func TestChordTakeoverContract_TUISourceActivatesGateway(t *testing.T) {
 	if testing.Short() || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("cross-repo process contract requires macOS or Linux and non-short tests")
 	}
@@ -315,8 +315,8 @@ func checkIncomingTakeoverContract(t *testing.T, binary, helper string, observe,
 		waitForCondition(t, 15*time.Second, func() bool {
 			record, ok, err := m.transfers.Get(key)
 			route, routeErr := router.ingressStore.GetRoute(id)
-			return ok && err == nil && record.Status.State == "status_unknown" && routeErr == nil && route.Phase == "active" && strings.Contains(messages(), "State: status_unknown")
-		}, "source exit notification", messages)
+			return ok && err == nil && record.Status.State == "status_unknown" && routeErr == nil && route.Phase == "changing" && strings.Contains(messages(), "State: status_unknown")
+		}, "source exit notification with ingress blocked", messages)
 		if !m.transferBlocked(key) || m.GetProcessForKey(key) != nil {
 			t.Fatal("an unconfirmed handoff must not start the target or clear the transfer guard")
 		}
@@ -334,7 +334,7 @@ func checkIncomingTakeoverContract(t *testing.T, binary, helper string, observe,
 	if observe {
 		waitForCondition(t, 15*time.Second, func() bool {
 			route, err := router.ingressStore.GetRoute(id)
-			return err == nil && route.Phase == "active" && route.SessionID == "sample-session" && !m.transferBlocked(key) && strings.Contains(messages(), "State: ready_paused")
+			return err == nil && route.Phase == "active" && route.SessionID == "sample-session" && !m.transferBlocked(key) && strings.Contains(messages(), "State: activated")
 		}, "automatic target restoration and chat notification", func() string {
 			record, _, _ := m.transfers.Get(key)
 			route, _ := router.ingressStore.GetRoute(id)
@@ -348,7 +348,7 @@ func checkIncomingTakeoverContract(t *testing.T, binary, helper string, observe,
 		t.Fatalf("restored binding not ready: %s", messages())
 	}
 	state := p.State()
-	if state.PausedInputs == nil || !state.PausedInputs.Paused || state.PausedInputs.PendingInputCount != 1 || len(state.PausedInputs.Inputs) != 1 || state.PausedInputs.Inputs[0].AttachmentCount != 1 {
+	if state.PausedInputs == nil || state.PausedInputs.Paused || state.PausedInputs.PendingInputCount != 1 || len(state.PausedInputs.Inputs) != 1 || state.PausedInputs.Inputs[0].AttachmentCount != 1 {
 		t.Fatalf("restored draft projection=%#v", state.PausedInputs)
 	}
 	provider.assertRequests(t, 0)

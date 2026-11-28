@@ -48,8 +48,9 @@ func (r *NotificationRouter) captureIngress(msg im.IncomingMessage, nonblocking 
 		return kind, nil, true
 	}
 	key := (processKey{workspaceID: ws.ID, imType: msg.IMType, chatID: msg.ChatID}).String()
-	var transferID string
-	if cmd.Type == "takeover" && r.mgr.transfers != nil {
+	var transfer sessionTransfer
+	wantsTransfer := cmd.Type == "takeover" || cmd.Type == "status" || cmd.Type == "new" || cmd.Type == "resume"
+	if wantsTransfer && r.mgr.transfers != nil {
 		store := r.mgr.transfers
 		if nonblocking {
 			if !store.mu.TryLock() {
@@ -58,10 +59,14 @@ func (r *NotificationRouter) captureIngress(msg im.IncomingMessage, nonblocking 
 		} else {
 			store.mu.Lock()
 		}
-		if transfer, exists := store.entries[key]; store.loadErr == nil && exists {
-			transferID = transfer.Status.TransferID
+		if store.loadErr == nil {
+			transfer = store.entries[key]
 		}
 		store.mu.Unlock()
+	}
+	transferID := transfer.Status.TransferID
+	if cmd.Type != "takeover" && transfer.activated() {
+		transferID = ""
 	}
 	if nonblocking {
 		if !r.mgr.mu.TryRLock() {
@@ -74,9 +79,9 @@ func (r *NotificationRouter) captureIngress(msg im.IncomingMessage, nonblocking 
 	r.mgr.mu.RUnlock()
 	if p == nil {
 		if cmd.Type == "takeover" {
-			return kind, &im.IngressControlTarget{TransferID: transferID}, true
+			return kind, &im.IngressControlTarget{TransferID: transfer.Status.TransferID}, true
 		}
-		target := &im.IngressControlTarget{}
+		target := &im.IngressControlTarget{TransferID: transferID}
 		if r.mgr.pins != nil {
 			pins := r.mgr.pins
 			if nonblocking {
@@ -107,8 +112,11 @@ func (r *NotificationRouter) captureIngress(msg im.IncomingMessage, nonblocking 
 	defer p.mu.RUnlock()
 	s := p.state
 	target := &im.IngressControlTarget{RuntimeID: p.runtimeID, SessionEpoch: p.sessionEpoch, SessionID: s.SessionID, BindingInstanceID: p.bindingInstanceID, TransferID: transferID}
-	if cmd.Type == "takeover" && target.TransferID == "" && s.Transfer != nil {
+	if wantsTransfer && transfer.observesLocalSource(s.Transfer, p.bindingInstanceID) && (transfer.Status.TransferID == "" || cmd.Type != "takeover" || cmd.Action == "status") {
 		target.TransferID = s.Transfer.TransferID
+	}
+	if cmd.Type == "status" && p.restoringTransferID != "" {
+		target.TransferID = p.restoringTransferID
 	}
 	if kind == "task" && s.PendingConfirm != nil && isDoneTool(s.PendingConfirm.ToolName) {
 		kind = "control"
@@ -196,6 +204,16 @@ func (p *ChordProcess) sendIngressControl(t *im.IngressControlTarget, cmd im.IMC
 	return nil
 }
 
+// A blocked /status can activate a released target. Classify it identically
+// in the scheduler's unknown-outcome gate and in the command dispatcher.
+func capturedIngressCommand(msg im.IncomingMessage, target *im.IngressControlTarget) im.IMCommand {
+	cmd := commandForIncomingMessage(msg)
+	if cmd.Type == "status" && target != nil && target.TransferID != "" {
+		return im.IMCommand{Type: "takeover", Action: "status"}
+	}
+	return cmd
+}
+
 // DispatchAccepted executes only in-memory control parameters. It intentionally
 // does not call the legacy void dispatcher or its fresh-session resend path.
 func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.IncomingMessage, target *im.IngressControlTarget, recordIDs ...string) DispatchResult {
@@ -203,7 +221,7 @@ func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.Incomi
 	if msg.AdmissionTicket() == nil || r.admission == nil || !r.admission.Valid(*msg.AdmissionTicket()) {
 		return reject("authorization_changed")
 	}
-	cmd := commandForIncomingMessage(msg)
+	cmd := capturedIngressCommand(msg, target)
 	if cmd.Invalid {
 		return reject("invalid_command")
 	}
@@ -346,6 +364,14 @@ func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.Incomi
 		return result
 	}
 	if cmd.Type == "new" || cmd.Type == "resume" {
+		if target != nil && target.TransferID != "" {
+			lease, _, _ := gate.Snapshot()
+			recoveryCtx, cancel := ingressTakeoverContext(ctx, lease, r.mgr.shutdownSignal())
+			defer cancel()
+			// Keep the binding lease and route barrier under the same gate as
+			// takeover confirmation until this explicit replacement publishes.
+			return r.dispatchIngressSession(recoveryCtx, msg, key, cmd, target)
+		}
 		unlockOp()
 		result := r.dispatchIngressSession(ctx, msg, key, cmd, target)
 		relockOp()
@@ -467,18 +493,47 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 	if p != nil && p.Alive() && p.State().Busy {
 		return DispatchResult{"rejected", "session_change_busy"}
 	}
-	finish, err := r.beginIngressRouteChange(ctx, msg.AdmissionTicket().Identity)
+	var recoveryID string
+	if target != nil && target.TransferID != "" {
+		record, ok, err := r.mgr.transfers.Get(key)
+		if err != nil {
+			return DispatchResult{"rejected", "transfer_storage_unavailable"}
+		}
+		if !ok || record.Status.TransferID != target.TransferID || record.activated() {
+			return DispatchResult{"rejected", "control_target_expired"}
+		}
+		recoveryID = target.TransferID
+	}
+	id := msg.AdmissionTicket().Identity
+	finish, err := r.beginIngressRecoveryChange(ctx, id, recoveryID)
 	if err != nil {
 		return DispatchResult{"rejected", "route_change_unavailable"}
 	}
 	// A route left in "changing" refuses every later task with route_changing
 	// and never recovers, so settle it on every exit from here.
-	settle := newRouteChangeSettle(finish)
+	settle := r.newTakeoverRouteSettle(key, finish)
 	defer func() {
 		if settle.call() != nil {
 			log.Warnf("session change left the route changing key=%s cmd=%s", key, cmd.Type)
 		}
 	}()
+	if recoveryID != "" {
+		wait, cancel := context.WithTimeout(ctx, transferReadyTimeout)
+		defer cancel()
+		err := r.mgr.replaceBlockedBinding(wait, key, cmd.SessionID, recoveryID)
+		if settle.call() != nil {
+			return DispatchResult{"unknown", "route_change_incomplete"}
+		}
+		if err != nil {
+			return DispatchResult{"rejected", sessionChangeRejectReason(err)}
+		}
+		if err := r.resolveIngressTakeoverUnknown(ctx, msg, recoveryID, im.IngressQuarantined); err != nil {
+			return DispatchResult{"unknown", "transfer_status_commit_unknown"}
+		}
+		r.clearTransferCards(key)
+		r.enqueueIngressReply(msg, "Session loaded; binding reopened.")
+		return DispatchResult{"completed", ""}
+	}
 	p, err = r.mgr.replaceOrdinarySession(key, cmd.SessionID)
 	if err != nil || p == nil {
 		if settle.call() != nil {
@@ -513,6 +568,8 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 // reason. Everything unrecognized keeps the generic reason.
 func sessionChangeRejectReason(err error) string {
 	switch {
+	case errors.Is(err, errIngressTargetExpired):
+		return "control_target_expired"
 	case errors.Is(err, errProcessBusy):
 		return "session_change_busy"
 	case errors.Is(err, ErrSessionTransferred):

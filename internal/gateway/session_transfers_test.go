@@ -9,7 +9,11 @@ import (
 )
 
 func takeoverTestRecord(state string) sessionTransfer {
-	return sessionTransfer{Status: TransferStatus{BindingInstanceID: "binding-1", TransferID: "transfer-1", SessionID: "session-1", SourceRuntimeID: "runtime-1", SourceSessionEpoch: 1, Workspace: "/workspace", TargetKind: "tui", TargetInstanceID: "target-1", State: state}, Direction: "outgoing", BindingInstanceID: "binding-1"}
+	status := TransferStatus{BindingInstanceID: "binding-1", TransferID: "transfer-1", SessionID: "session-1", SourceRuntimeID: "runtime-1", SourceSessionEpoch: 1, Workspace: "/workspace", TargetKind: "tui", TargetInstanceID: "target-1", State: state}
+	if state == "released" || state == "restoring" {
+		status.CheckpointID = "checkpoint-1"
+	}
+	return sessionTransfer{Status: status, Direction: "outgoing", BindingInstanceID: "binding-1"}
 }
 
 func TestSessionTransferGuardSurvivesRestart(t *testing.T) {

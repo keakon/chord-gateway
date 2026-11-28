@@ -461,6 +461,10 @@ func (r *NotificationRouter) handleTodos(ws *config.Workspace, chatID string, im
 	key := (processKey{workspaceID: ws.ID, imType: imType, chatID: chatID}).String()
 	proc, err := r.mgr.getOrSpawnForKeyChatLocked(key)
 	if err != nil {
+		if errors.Is(err, ErrSessionTransferred) {
+			r.sendTextForKey(key, chatID, "⚠️ "+err.Error()+".")
+			return
+		}
 		r.sendTextForIM(imType, chatID, "❌ Failed to connect to chord process.")
 		return
 	}

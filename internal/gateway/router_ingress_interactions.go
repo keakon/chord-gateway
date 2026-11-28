@@ -378,16 +378,13 @@ func (r *NotificationRouter) startIngressCommandProcess(ctx context.Context, key
 	m := r.mgr
 	m.lifecycleGate.RLock()
 	release := m.acquireKeyLock(key)
-	if m.shuttingDown.Load() || m.transferBlocked(key) || m.GetProcessForKey(key) != nil || m.pins == nil || m.pins.Get(pinKeyForBinding(key)) != target.SessionID {
+	record, exists, err := m.transfers.Get(key)
+	if m.shuttingDown.Load() || err != nil || exists && !record.activated() || m.GetProcessForKey(key) != nil || m.pins == nil || m.pins.Get(pinKeyForBinding(key)) != target.SessionID {
 		release()
 		m.lifecycleGate.RUnlock()
 		return nil, target, DispatchResult{"rejected", "control_target_expired"}
 	}
-	var args []string
-	if target.SessionID != "" {
-		args = []string{"--resume", target.SessionID}
-	}
-	p, err := m.spawnWithArgsForKeyLocked(key, args...)
+	p, err := m.spawnPinnedSessionLocked(ctx, key, record)
 	release()
 	m.lifecycleGate.RUnlock()
 	if err != nil || p == nil {

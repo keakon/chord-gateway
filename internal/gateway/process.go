@@ -33,22 +33,24 @@ type ChordProcess struct {
 
 	waitDone chan struct{}
 
-	bindingInstanceID   string
-	runtimeID           string
-	sessionEpoch        uint64
-	workspacePath       string
-	transfer            *TransferStatus
-	restoringTransferID string
-	bindingGuard        bool
-	expectedSessionID   string
-	readyPaused         bool
-	readySignal         chan struct{}
-	readyOnce           sync.Once
-	images              imageReceiver
-	mu                  sync.RWMutex
-	cmd                 *exec.Cmd
-	stdin               io.WriteCloser
-	cancel              context.CancelFunc
+	bindingInstanceID    string
+	runtimeID            string
+	sessionEpoch         uint64
+	workspacePath        string
+	transfer             *TransferStatus
+	restoringTransferID  string
+	bindingGuard         bool
+	expectedSessionID    string
+	expectedCheckpointID string
+	transferConfirmation *takeoverConfirmation
+	readyPaused          bool
+	readySignal          chan struct{}
+	readyOnce            sync.Once
+	images               imageReceiver
+	mu                   sync.RWMutex
+	cmd                  *exec.Cmd
+	stdin                io.WriteCloser
+	cancel               context.CancelFunc
 
 	waitOnce sync.Once
 	exitOnce sync.Once
@@ -285,11 +287,18 @@ func (m *ChordManager) getOrSpawnForKeyChatLocked(key string) (*ChordProcess, er
 	releaseKeyLock := m.acquireKeyLock(key)
 	defer releaseKeyLock()
 
-	if m.transferBlocked(key) {
+	record, hasTransfer, err := m.transfers.Get(key)
+	if err != nil || hasTransfer && !record.activated() {
+		return nil, ErrSessionTransferred
+	}
+	if record.activated() && !m.matchesActivatedPin(key, record) {
 		return nil, ErrSessionTransferred
 	}
 	if p := m.GetProcessForKey(key); p != nil {
 		if p.transferActive() {
+			if record.activated() {
+				return m.spawnPinnedSessionLocked(context.Background(), key, record)
+			}
 			return nil, ErrSessionTransferred
 		}
 		if p.Alive() || p.cmd == nil && p.stdin != nil {
@@ -310,6 +319,16 @@ func (m *ChordManager) getOrSpawnForKeyChatLocked(key string) (*ChordProcess, er
 	cfg := m.Config()
 	if cfg == nil || cfg.WorkspaceByID(workspaceID) == nil {
 		return nil, nil
+	}
+	return m.spawnPinnedSessionLocked(context.Background(), key, record)
+}
+
+func (m *ChordManager) spawnPinnedSessionLocked(ctx context.Context, key string, record sessionTransfer) (*ChordProcess, error) {
+	// An invalid pin must not turn recovery of an activated transfer into an ordinary spawn.
+	if record.activated() {
+		wait, cancel := context.WithTimeout(ctx, transferReadyTimeout)
+		defer cancel()
+		return m.restoreTransferredSessionLocked(wait, key, record, nil)
 	}
 	return m.spawnWithArgsForKeyLocked(key, m.spawnArgsForKey(key)...)
 }
@@ -442,6 +461,12 @@ func (m *ChordManager) spawnWithArgsForKeyChatLocked(key string, extraArgs ...st
 	defer releaseKeyLock()
 	if m.transferBlocked(key) {
 		return nil, ErrSessionTransferred
+	}
+	if p := m.GetProcessForKey(key); p != nil && p.transferActive() {
+		return nil, ErrSessionTransferred
+	}
+	if err := m.retireActivatedTransferLocked(key); err != nil {
+		return nil, err
 	}
 	return m.spawnWithArgsForKeyLocked(key, extraArgs...)
 }
@@ -604,8 +629,11 @@ func (m *ChordManager) spawn(ws *config.Workspace, key string, onEvent func(key 
 	}
 	p.state.BindingInstanceID = instance
 	for i := 0; i+1 < len(extraArgs); i++ {
-		if extraArgs[i] == "--resume" {
+		switch extraArgs[i] {
+		case "--resume":
 			p.expectedSessionID = extraArgs[i+1]
+		case gatewayCheckpointFlag:
+			p.expectedCheckpointID = extraArgs[i+1]
 		}
 	}
 	p.state.UpdatedAt = time.Now().Format(time.RFC3339)

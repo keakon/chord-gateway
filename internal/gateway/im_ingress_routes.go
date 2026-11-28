@@ -41,11 +41,15 @@ func (r *NotificationRouter) ingressRouteIdentity(id im.ChatIdentity) (digest, w
 // Failed changes retain the new revision; a changing route refuses new tasks
 // until it settles.
 func (r *NotificationRouter) beginIngressRouteChange(ctx context.Context, id im.ChatIdentity) (func() error, error) {
-	_, finish, err := r.beginIngressRouteChangeWithRevision(ctx, id)
+	return r.beginIngressRecoveryChange(ctx, id, "")
+}
+
+func (r *NotificationRouter) beginIngressRecoveryChange(ctx context.Context, id im.ChatIdentity, transferID string) (func() error, error) {
+	_, finish, err := r.beginIngressRouteChangeWithRevision(ctx, id, transferID)
 	return finish, err
 }
 
-func (r *NotificationRouter) beginIngressRouteChangeWithRevision(ctx context.Context, id im.ChatIdentity) (string, func() error, error) {
+func (r *NotificationRouter) beginIngressRouteChangeWithRevision(ctx context.Context, id im.ChatIdentity, transferID string) (string, func() error, error) {
 	if r.ingressStore == nil {
 		return "", func() error { return nil }, nil
 	}
@@ -59,7 +63,7 @@ func (r *NotificationRouter) beginIngressRouteChangeWithRevision(ctx context.Con
 	if route.Revision == "" {
 		return "", func() error { return nil }, nil
 	}
-	route, err = r.ingressStore.BeginRouteChange(ctx, id)
+	route, err = r.ingressStore.beginRouteChange(ctx, id, transferID)
 	if err != nil {
 		return "", nil, err
 	}

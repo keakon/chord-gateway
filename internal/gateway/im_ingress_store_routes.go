@@ -47,11 +47,19 @@ func (s *IngressStore) EnsureRoute(ctx context.Context, id im.ChatIdentity, dige
 	return route, nil
 }
 func (s *IngressStore) BeginRouteChange(ctx context.Context, id im.ChatIdentity) (IngressRoute, error) {
+	return s.beginRouteChange(ctx, id, "")
+}
+
+func (s *IngressStore) beginRouteChange(ctx context.Context, id im.ChatIdentity, recoveryID string) (IngressRoute, error) {
 	if err := s.lock(ctx); err != nil {
 		return IngressRoute{}, err
 	}
 	defer s.mu.Unlock()
+	route := s.routes[id]
 	for _, r := range s.routePending(id) {
+		if recoveryID != "" && r.AuthorizationDigest == route.AuthorizationDigest && ingressUnknownTakeoverActivation(r, recoveryID) {
+			continue
+		}
 		// A queued task owns the route; a queued control can be re-targeted or
 		// dropped by the change itself. Anything already in flight blocks
 		// regardless of kind.
@@ -59,7 +67,6 @@ func (s *IngressStore) BeginRouteChange(ctx context.Context, id im.ChatIdentity)
 			return IngressRoute{}, errIngressBlocked
 		}
 	}
-	route := s.routes[id]
 	route.Identity = id
 	route.Revision = newIngressID()
 	route.Phase = "changing"

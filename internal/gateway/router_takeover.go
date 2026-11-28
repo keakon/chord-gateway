@@ -160,7 +160,14 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	status.SourceRuntimeID = ""
 	status.SourceSessionEpoch = 0
 	record := sessionTransfer{Status: status, Direction: "incoming"}
-	err = m.transfers.update(key, &record, "")
+	previous, _, err := m.transfers.Get(key)
+	if err == nil {
+		if previous.activated() {
+			err = m.transfers.replace(key, record, previous.Status.TransferID)
+		} else {
+			err = m.transfers.update(key, &record, "")
+		}
+	}
 	releaseBinding()
 	if err != nil {
 		r.sendTextForKey(key, chat, "❌ Could not persist the transfer guard; no transfer was started.")
@@ -190,7 +197,10 @@ func formatTransferStatus(status TransferStatus) string {
 		b.WriteString("\nSession saved. Resume explicitly if target restoration fails.")
 	}
 	if status.State == "ready_paused" {
-		b.WriteString("\nRestored and paused. Send an explicit continuation or a new request to continue.")
+		b.WriteString("\nRestored; waiting for takeover confirmation before continuing.")
+	}
+	if status.State == transferStateActivated {
+		b.WriteString("\nTakeover confirmed. Work that was running continues automatically.")
 	}
 	if status.RecoverableAction != "" {
 		fmt.Fprintf(&b, "\nNext: %s", truncateLine(status.RecoverableAction, 128))
@@ -251,10 +261,10 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
 			return false
 		}
-		if !ok {
+		if !ok || !start && record.activated() {
 			if p := m.GetProcessForKey(key); p != nil {
 				state := p.State()
-				if state.Transfer != nil {
+				if record.observesLocalSource(state.Transfer, state.BindingInstanceID) {
 					record = sessionTransfer{Status: *state.Transfer, Direction: "outgoing", BindingInstanceID: state.BindingInstanceID}
 					ok = true
 					localPreparation = true
@@ -266,20 +276,20 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			}
 		}
 		// A previously started target may become ready after the caller stopped waiting.
-		if record.Direction == "incoming" && record.Status.State == "restoring" {
+		if record.activated() || record.Direction == "incoming" && record.Status.State == "restoring" {
 			restoreWait := transferReadyTimeout
 			if observe && budget != nil {
 				restoreWait = min(restoreWait, *budget-time.Since(began))
 			}
 			ctx, cancel := context.WithTimeout(operation.context(), restoreWait)
 			var target *ChordProcess
-			target, err = m.restoreTransferredSession(ctx, key, record)
+			target, err = m.restoreTransferredSession(ctx, key, record, nil)
 			cancel()
 			if err != nil {
-				r.sendTextForKey(key, chat, "⚠️ Target restore remains unconfirmed; binding is blocked.")
+				r.sendTextForKey(key, chat, "⚠️ Target restore remains unconfirmed. Use /takeover status to check it again.")
 				return false
 			}
-			record.Status.State = "ready_paused"
+			record.Status.State = transferStateActivated
 			r.clearTransferCards(key)
 			r.sendTextForKey(key, chat, formatPausedTargetStatus(record.Status, target.State()))
 			return false
@@ -362,13 +372,13 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			}
 			ctx, cancel := context.WithTimeout(operation.context(), restoreWait)
 			var target *ChordProcess
-			target, err = m.restoreTransferredSession(ctx, key, record)
+			target, err = m.restoreTransferredSession(ctx, key, record, nil)
 			cancel()
 			if err != nil {
 				r.sendTextForKey(key, chat, formatTransferStatus(status)+"\n⚠️ Target restore unconfirmed. Use /takeover status or explicitly /resume after checking the saved session.")
 				return false
 			}
-			status.State = "ready_paused"
+			status.State = transferStateActivated
 			r.clearTransferCards(key)
 			r.sendTextForKey(key, chat, formatPausedTargetStatus(status, target.State()))
 			return false

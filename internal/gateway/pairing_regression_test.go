@@ -246,7 +246,7 @@ func TestCancelledTakeoverRestorePreservesGuard(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := r.mgr.restoreTransferredSession(ctx, key, record); !errors.Is(err, context.Canceled) {
+	if _, err := r.mgr.restoreTransferredSession(ctx, key, record, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("restore returned %v", err)
 	}
 	got, ok, err := r.mgr.transfers.Get(key)

@@ -22,7 +22,7 @@ Chord Gateway 仍处于 1.0 之前版本。本文档记录当前**刻意保留**
 
 ## 会话接管能力
 
-会话接管还需要 Chord 支持 `chord takeover preflight/start/status/retry-save --json`、`--gateway-managed`、`--gateway-instance`、`--gateway-transfer-id`、移交准备/保存/释放事件，以及带关联身份的 `ready_paused` 回执。managed 会话成功移交时使用退出码 `20`。源端与目标端必须位于同一 macOS 或 Linux 主机、同一 OS 用户及同一规范化工作区，并使用相同的 Chord 状态目录。
+会话接管需要 `chord takeover preflight/start/status/retry-save --json`、受管 headless 参数（`--gateway-managed`、`--gateway-instance`、`--gateway-transfer-id` 和 `--gateway-checkpoint-id`）及 [headless 移交协议](https://github.com/keakon/chord/blob/main/docs/headless_CN.md#网关管理的会话接管)。受管源端成功移交后以退出码 `20` 退出。源端与目标端必须位于同一 macOS 或 Linux 主机、同一 OS 用户及同一规范化工作区，并使用相同的 Chord 状态目录。
 
 `ready_paused`（或 `state: ready_paused` 的 `ready`）及 `status_response` 必须包含 `paused_inputs` 摘要：
 
@@ -41,9 +41,11 @@ Chord Gateway 仍处于 1.0 之前版本。本文档记录当前**刻意保留**
 }
 ```
 
-摘要单独报告待处理输入总数，条目数须等于 `min(pending_input_count, 8)`，数量字段不得为负数。input 与 owner ID 须非空、最多 128 字节、不含空白或控制字符，input ID 不得重复。gateway 最多展示八项，每项包含所属任务、最多 160 个 Unicode 字符的单行预览及附件数，展示的 ID 也有长度限制。完整输入正文、附件数据及路径保留在 Chord 会话中，不进入 takeover CLI 状态或 gateway 的移交存储。接管目标须返回有效摘要且 `paused: true`，绑定才会开放。普通状态回执缺少摘要时，gateway 保留同一会话最后确认的摘要及其目录切换保护。只有明确的空摘要或会话切换才能清除此前已知的待处理输入。
+摘要单独报告待处理输入总数，条目数须等于 `min(pending_input_count, 8)`，数量字段不得为负数。input 与 owner ID 须非空、最多 128 字节、不含空白或控制字符，input ID 不得重复。gateway 最多展示八项，每项包含所属任务、最多 160 个 Unicode 字符的单行预览及附件数，展示的 ID 也有长度限制。完整输入正文、附件数据及路径保留在 Chord 会话中，不进入 takeover CLI 状态或 gateway 的移交存储。普通状态回执缺少摘要时，gateway 保留同一会话最后确认的摘要及其目录切换保护。只有明确的空摘要或会话切换才能清除此前已知的待处理输入。
 
-gateway 在接管前检查二进制的 headless 标志。不支持 managed headless 的构建，只要符合上面的普通协议要求，仍可运行普通聊天绑定；`/takeover` 会明确报告缺少能力。没有另一套接管协议，也不会冒险改用其他恢复方式。详见[会话接管](./usage_CN.md#会话接管)。
+目标必须提供匹配的会话、移交、绑定及检查点 ID，以及 `paused: true` 的有效摘要。网关保存 session pin 后发送 `session_transfer_confirm`，收到匹配且不含错误的 `session_transfer_confirmed` 才开放输入。回执丢失时保持阻断，沿用原移交重试。
+
+网关在接管前检查 Chord 二进制的参数。不支持接管确认的构建，只要符合普通 headless 协议，仍可运行聊天绑定；`/takeover` 会报告缺少能力。详见[会话接管](./usage_CN.md#会话接管)。
 
 接管的工作区身份由 Chord 的 `takeover preflight` 回执确认，执行目录通过 `-d` 单独传入；Gateway 不推导 Git 根目录。`ready`、`ready_paused`、`status_response` 与 `session_switched` 提供 `workspace` 字段，用于校验源端和恢复目标的规范化工作区。CLI 的 `preflight` 状态证明接管请求未被接纳；`prepare_failed` 状态证明该移交尚未冻结源端，只有源实例身份仍然一致且进程存活时，Gateway 才解除准备阶段的路由阻断。
 

@@ -25,14 +25,15 @@ gateway 不使用 `chord headless --continue`，而是为每个绑定保存一�
 
 - 如果当前绑定已有 pinned session ID，gateway 会用 `--resume <sid>` 启动 Chord。
 - 飞书的 pinned session 恢复失败时，已接纳输入会隔离供核查，并保留原目标，不自动换新 session 重试。先查看 `/status` 和原会话，再显式使用 `/new` 或 `/resume`。
-- 如果没有 pinned session ID，gateway 会启动一个新 session。
+- 如果没有 pinned session ID，且没有要求恢复指定会话的已激活移交，gateway 会启动一个新 session。
+- 接管确认后，自动重启要求 pin 与已接管的 session 一致。pin 缺失、不可读或指向其他 session 时，gateway 会拒绝启动替代会话并保留 transfer 记录。先确认绑定应保留哪个 session，再显式使用 `/resume <sid>` 或 `/new`。
 - `/new` 会启动新 session；运行中的绑定会保留原 pin，直到 Chord 确认会话已切换。
 - `/resume <sid>` 会把指定 session ID pin 到当前绑定。
 - 进程内会话切换（`session_switched`）会把 pin 指向新的活动会话，之后重新拉起进程会 resume 运行时实际使用的会话。
 
 Session pin 默认持久化到 `<state_dir>/session-pins.json`，也可通过 `session_pins_file` 配置。pin 按工作区和路由记录，因此在同一路由上更换平台账号时会延续原会话。本机 `pairing reset` 会连同 owner 和绑定一起清除该平台的自动 pin，重置后的路由从新会话开始。
 
-进行中或已经完成的会话移交优先于 pin：普通消息不能重新拉起该绑定，也不会改用新会话。接管到当前聊天的会话确认 `ready_paused` 且 pin 保存成功后，目标绑定会开放输入，等待用户明确继续。已经把会话移交出去的绑定继续阻断，直到显式 `/new` 或 `/resume` 成功，或 `/takeover <session-id>` 覆盖已经结束（`released` 或 `saved`）的外向移交；失败时保留阻断。
+未完成的移交及向外移交的记录优先于 pin。普通消息不能拉回原会话，也不会改用新会话。接管到当前聊天时，收到 Chord 的激活回执后才开放输入。已经把会话移交出去的绑定继续阻断，直到显式 `/new` 或 `/resume` 成功，或 `/takeover <session-id>` 覆盖已经结束（`released` 或 `saved`）的外向移交；失败时保留阻断。
 
 `/new` 或 `/resume` 替换空闲的恢复会话前，gateway 会刷新此前非空的输入摘要。刷新失败或输入结果仍不确定时，保留原会话和 pin。旧进程断线后，`/takeover` 也不能绕过这项保护。
 
@@ -61,7 +62,7 @@ Telegram 使用下划线形式的 `/handoff_deny` 和 `/question_interact`、`/q
 | `/todos` | 查看当前 todo 列表 |
 | `/new` | 优先交给当前 Chord 进程启动新 session；如果没有可用进程，则清除当前 session pin 并启动新的 Chord 进程 |
 | `/resume <id>` | 恢复并 pin 指定 session；如果恢复失败，会清除该 pin 并提示用户 |
-| `/takeover <id> [--timeout <duration>]` | 将运行中的 TUI 会话接管到当前聊天，并保持暂停 |
+| `/takeover <id> [--timeout <duration>]` | 将运行中的 TUI 会话接管到当前聊天，接续正在执行的 agent |
 | `/takeover status` | 查询当前绑定的移交状态，不发起新的接管 |
 | `/models [模型池]` | 查看当前模型池，或切换到指定模型池 |
 | `/queue` | 列出 Chord 为当前 session 排队的输入，并给出下续命令使用的序号 |
@@ -82,7 +83,7 @@ Telegram 使用下划线形式的 `/handoff_deny` 和 `/question_interact`、`/q
 
 Chord 始终未回复的 `/queue` 改动会提示为「未确认」而不是失败——它仍可能已经生效。重复操作前请先用 `/queue` 核对。
 
-随会话恢复（接管、`/resume` 或重启）的队列会一直保持挂起，直到你发一条消息。`/queue` 会在这些条目后标注 `(restored; send a message to run it)`，`/status` 也会说明该挂起状态，而不是把它们当作普通排队输入。
+手动执行 `/resume` 或普通重启后，恢复的输入会保持挂起，直到你发送新消息。`/queue` 会在挂起的条目后标注 `(restored; send a message to run it)`，`/status` 也会显示挂起状态。[接管确认](#会话接管)后，原本正在执行的工作可以自动续跑。
 
 `/image <reference>` 请求 Chord 返回已保存的原图，不会再次调用生图服务。如果 Chord 已无法读取该 artifact，请求会失败，也不会重新生成图片。
 
@@ -90,7 +91,7 @@ Chord 始终未回复的 `/queue` 改动会提示为「未确认」而不是失�
 
 ## 会话接管
 
-接管支持同一台 macOS 或 Linux 主机、同一 OS 用户、同一规范化工作区下，TUI 与 gateway 管理的 headless 双向移交。需要支持 takeover CLI 和 managed-headless 标志的 Chord 构建；较早的 Chord 仍可用于普通聊天绑定，但不能接管。普通 headless、ACP、其他工作区及 Windows 不在支持范围内。离线会话请使用 `/resume <id>`。
+接管支持同一台 macOS 或 Linux 主机、同一 OS 用户、同一规范化工作区下，TUI 与 gateway 管理的 headless 双向移交。Chord 和网关都须支持[接管确认协议](./compatibility_CN.md#会话接管能力)。普通 headless、ACP、其他工作区及 Windows 不在支持范围内。离线会话请使用 `/resume <id>`。
 
 在当前绑定没有存活 Chord 进程的 IM 聊天中，接管运行中的 TUI 会话：
 
@@ -107,15 +108,15 @@ chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s
 
 工作区身份由 Chord 确认，因此 linked worktree 可以在所属主仓库内移交，同时保留会话保存的执行目录。预检拒绝不会阻断普通聊天；若准备在源端冻结前失败，状态查询只有确认仍是同一个存活源进程后才重新开放路由。结果不明时，绑定继续保持阻断。
 
-源端停止接纳新的执行，等待已经开始的请求、工具和后台工作结束并保存结果，不会取消这些操作，也不会派发下一次模型请求。已经接纳的排队输入，包括通过 TUI 提交的附件，随会话保留。gateway 从 IM 接收文本；接管不增加入站图片或文件上传能力，生成图片仍可转发到微信或飞书，企业微信和 Discord 暂不支持媒体输出。服务进程或等待输入的工具可能让移交持续等待；状态查询会显示具体阻塞项。
+源端停止发起新的模型请求。已经发出的请求继续接收响应；源端将响应落盘，执行其中有效的工具调用，保存工具结果后才释放会话。工具会执行到结束或各自超时。已有后台工作也可能阻塞移交，可查询状态查看具体原因。已经接纳的排队输入，包括通过 TUI 提交的附件，随会话保留。gateway 从 IM 接收文本；接管不增加入站图片或文件上传能力，生成图片仍可转发到微信或飞书，企业微信和 Discord 暂不支持媒体输出。
 
 接管通知优先保留错误、超时和恢复操作提示，显示阻塞项总数和最多两条简短预览，并在省略时标明数量。完整详情请使用[宿主机状态查询命令](./operations_CN.md#会话移交恢复)。
 
 `--timeout` 只限制观察时间。`0` 表示立即返回移交 ID 和当前状态，不指定时持续观察。超时或断线后，源端继续自然收口并持有会话锁。用 `/takeover status` 查询原移交；绑定被阻断时，`/status` 也会显示移交状态。再次发起接管会返回 `transfer_busy`，没有撤销移交命令。
 
-目标端恢复同一个会话并保持暂停。用 `/status` 核对暂停状态和排队输入总数：最多展示八项，每项包含所属任务、简短的单行预览及附件数，并提示还有多少项未展示。完整正文及附件保留在 Chord 会话中。核对后明确发送继续指令或新的普通消息，才会开始模型工作；接管本身不会创建 turn。移交期间，普通消息、旧卡回调和提醒不能拉起替代进程，也不能把工作发给另一个绑定实例。
+目标端加载同一个会话，等待接管确认。确认后，仍在执行的 agent 会自动续跑，无需发新消息。等待决策或已经停止的 agent 保持原状态。用 `/status` 核对排队输入总数：最多展示八项，每项包含所属任务、单行预览及附件数。完整正文及附件留在 Chord 会话中。移交期间，普通消息、旧卡回调和提醒不能拉起替代进程，也不能把工作发给另一个绑定实例。
 
-保存失败时，源端保留会话锁，执行继续冻结。如果会话已经保存但目标加载失败，不会自动改用新会话：先查询状态，确认源端释放锁后显式 `/resume <id>`。如果要放弃当前聊天绑定，可用 `/new` 启动独立会话。移交阻断在 gateway 重启后仍保留。接管到当前聊天的会话确认 `ready_paused` 且 pin 保存成功后，目标绑定会开放输入，等待用户明确继续。已经把会话移交出去的绑定继续阻断，直到显式 `/new` 或 `/resume` 成功，或 `/takeover <session-id>` 覆盖已经结束（`released` 或 `saved`）的外向移交；失败时保留阻断。终端查询与保存重试见[运维说明](./operations_CN.md#会话移交恢复)。
+保存失败时，源端继续冻结并持有会话锁。目标加载失败或未收到确认回执时，用 `/takeover status` 查询或重试原移交。网关重启后仍保持阻断，不会改用新会话。保存重试与手动恢复见[运维说明](./operations_CN.md#会话移交恢复)。
 
 ## 问答交互
 

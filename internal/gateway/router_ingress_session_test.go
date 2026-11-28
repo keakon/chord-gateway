@@ -72,6 +72,118 @@ func TestSessionChangeRejectReasonDistinguishesRefusals(t *testing.T) {
 	}
 }
 
+func TestIngressCapturedTransferReplacement(t *testing.T) {
+	for _, command := range []string{"/resume replacement", "/new"} {
+		t.Run(command, func(t *testing.T) {
+			r, msg, key := ingressTakeoverFixture(t)
+			fake := makeFakeChordBinary(t, "ready:replacement")
+			cfg := *r.mgr.Config()
+			cfg.ChordPath = fake
+			r.mgr.store.snapshot.Store(&cfg)
+			t.Cleanup(func() { r.mgr.StopAll(time.Second) })
+			s := startTakeoverIngress(t, r, msg)
+			record := takeoverTestRecord("status_unknown")
+			record.Interrupted = true
+			if command == "/new" {
+				record.Direction, record.Status = "incoming", takeoverTestRecord("restoring").Status
+			}
+			if err := r.mgr.transfers.update(key, &record, ""); err != nil {
+				t.Fatal(err)
+			}
+			id := msg.AdmissionTicket().Identity
+			before, _ := s.store.GetRoute(id)
+			var prior string
+			if command == "/new" {
+				prior = seedTakeoverUnknown(t, s.store, msg, "unconfirmed", record.Status.TransferID, before.AuthorizationDigest, "target_activation_unconfirmed")
+			}
+			dispatchTakeoverInput(t, s, msg, "replace", command, im.IngressCompleted)
+			after, err := s.store.GetRoute(id)
+			if err != nil || after.Phase != "active" || before.Revision == after.Revision || after.SessionID != "replacement" || r.mgr.transferBlocked(key) {
+				t.Fatalf("replacement not published: before=%+v after=%+v err=%v", before, after, err)
+			}
+			if prior != "" {
+				got, _ := s.store.Get(prior)
+				if got.State != im.IngressQuarantined || got.Reason != "transfer_replaced" {
+					t.Fatalf("old activation was not superseded: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestIngressSessionReplacementFailureRetainsPendingTransferBarrier(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	s := startTakeoverIngress(t, r, msg)
+	record := takeoverTestRecord("draining")
+	record.Direction, record.Status.TargetKind = "incoming", "gateway"
+	record.Status.Workspace = r.getConfig().Workspaces[0].Path
+	if err := r.mgr.transfers.update(key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	dispatchTakeoverInput(t, s, msg, "replace-pending", "/new", im.IngressRejected)
+	route, err := s.store.GetRoute(msg.AdmissionTicket().Identity)
+	if err != nil || route.Phase != "changing" {
+		t.Fatalf("failed replacement opened pending transfer route: %+v err=%v", route, err)
+	}
+	task := msg
+	task.MessageID, task.Text = "task-after-failed-replacement", "Continue the work."
+	accepted := s.Accept(t.Context(), im.IngressEnvelope{Message: task})
+	if accepted.Disposition != im.ReceiveRetryable || accepted.Reason != "route_changing" {
+		t.Fatalf("task crossed the pending transfer barrier: %+v", accepted)
+	}
+	if _, err := s.store.lookupCommittedBusiness(task.IMType, task.AccountID, task.MessageID); !errors.Is(err, errIngressMissing) {
+		t.Fatalf("task blocked by failed replacement was persisted: %v", err)
+	}
+}
+
+func TestIngressCapturedTransferCannotFollowReplacement(t *testing.T) {
+	for _, command := range []string{"/resume replacement", "/new", "/status"} {
+		t.Run(command, func(t *testing.T) {
+			r, msg, key := ingressTakeoverFixture(t)
+			record := takeoverTestRecord("status_unknown")
+			if err := r.mgr.transfers.update(key, &record, ""); err != nil {
+				t.Fatal(err)
+			}
+			msg.Text = command
+			_, target := r.CaptureIngress(msg)
+			original := record.Status.TransferID
+			if target == nil || target.TransferID != original {
+				t.Fatalf("missing captured identity: %+v", target)
+			}
+			record.Status.TransferID = "later-transfer"
+			if err := r.mgr.transfers.replace(key, record, original); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := r.ingressStore.GetRoute(msg.AdmissionTicket().Identity)
+			got := r.DispatchAccepted(t.Context(), msg, target)
+			after, _ := r.ingressStore.GetRoute(msg.AdmissionTicket().Identity)
+			if got.State != im.IngressRejected || before.Revision != after.Revision || !r.mgr.transferBlocked(key) || r.mgr.GetProcessForKey(key) != nil {
+				t.Fatalf("stale command affected replacement: %+v route=%+v", got, after)
+			}
+		})
+	}
+}
+
+func TestIngressRecoveryRejectsUnrelatedUnknown(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	s := startTakeoverIngress(t, r, msg)
+	record := takeoverTestRecord("status_unknown")
+	if err := r.mgr.transfers.update(key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	route, _ := s.store.GetRoute(msg.AdmissionTicket().Identity)
+	unrelated := seedTakeoverUnknown(t, s.store, msg, "unrelated", "other-transfer", route.AuthorizationDigest, "target_activation_unconfirmed")
+	for _, command := range []string{"/status", "/new", "/resume replacement"} {
+		rec := dispatchTakeoverInput(t, s, msg, command, command, im.IngressRejected)
+		if rec.Reason != "route_outcome_unknown" {
+			t.Fatal(command, rec.Reason)
+		}
+	}
+	if rec, _ := s.store.Get(unrelated); rec.State != im.IngressUnknown || !r.mgr.transferBlocked(key) {
+		t.Fatal("unrelated evidence discarded", rec)
+	}
+}
+
 // The shared diagnostic renders its own text for a busy refusal, because the
 // actionable step is cancelling the turn, not checking status.
 func TestIngressDispatchDiagnosticExplainsBusySessionChange(t *testing.T) {

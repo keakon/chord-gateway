@@ -143,7 +143,9 @@ func TestGuardedBindingCannotPublishReadinessAfterDisconnect(t *testing.T) {
 			case "gateway stopped":
 				p.stoppedByGateway = true
 			}
-			if err := m.publishGuardedBinding(p, record, record.Status.SessionID, true); err == nil {
+			p.state.PausedInputs = &PausedInputs{Paused: true}
+			p.expectedCheckpointID = record.Status.CheckpointID
+			if err := m.pinTransferredBinding(p, record); err == nil {
 				t.Fatal("published stale ready_paused after target disconnection")
 			}
 			if !m.transferBlocked(p.key) || m.pins.Get(p.key) != "" || !p.bindingGuard || p.autoRestart {
@@ -206,7 +208,7 @@ func TestShutdownInterruptsGuardedTargetReadinessWait(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				if restoring {
-					_, err := m.restoreTransferredSession(context.Background(), key, record)
+					_, err := m.restoreTransferredSession(context.Background(), key, record, nil)
 					result <- err
 				} else {
 					result <- m.replaceBlockedBinding(context.Background(), key, "session-2")

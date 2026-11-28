@@ -66,7 +66,7 @@ func TestIncomingTakeoverPreservesDisconnectedInputEvidence(t *testing.T) {
 					}
 					var err error
 					if phase == "restore" {
-						_, err = r.mgr.restoreTransferredSession(t.Context(), key, record)
+						_, err = r.mgr.restoreTransferredSession(t.Context(), key, record, nil)
 					} else {
 						err = r.mgr.replaceBlockedBinding(t.Context(), key, "replacement")
 					}

@@ -49,10 +49,22 @@ type TransferBlocker struct {
 	Description string `json:"description"`
 }
 type sessionTransfer struct {
-	Status            TransferStatus `json:"status"`
-	Interrupted       bool           `json:"interrupted,omitempty"`
-	Direction         string         `json:"direction"` // incoming or outgoing
-	BindingInstanceID string         `json:"binding_instance_id"`
+	Status             TransferStatus  `json:"status"`
+	Interrupted        bool            `json:"interrupted,omitempty"`
+	Direction          string          `json:"direction"` // incoming or outgoing
+	BindingInstanceID  string          `json:"binding_instance_id"`
+	PreviousActivation *TransferStatus `json:"previous_activation,omitempty"`
+}
+
+func (r sessionTransfer) activated() bool {
+	return r.Direction == "incoming" && r.Status.State == transferStateActivated
+}
+
+func (r sessionTransfer) observesLocalSource(status *TransferStatus, binding string) bool {
+	// If the next preparing write failed, the live process is still guarding
+	// its input even though the store still holds the previous activation.
+	return status != nil && (r.Status.TransferID == "" ||
+		r.activated() && r.BindingInstanceID == binding && r.Status.SessionID == status.SessionID)
 }
 
 // One lock serializes disk and memory publication. A failed write never opens
@@ -127,17 +139,30 @@ func (s *sessionTransferStore) Get(key string) (sessionTransfer, bool, error) {
 	return v, ok, s.loadErr
 }
 func (s *sessionTransferStore) Blocked(key string) bool {
-	_, ok, err := s.Get(key)
-	return ok || err != nil
+	record, ok, err := s.Get(key)
+	return err != nil || ok && !record.activated()
 }
+
+func (s *sessionTransferStore) routeMayOpen(key string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil || s.writeUncertain {
+		return false
+	}
+	record, ok := s.entries[key]
+	return !ok || record.activated()
+}
+
 func (s *sessionTransferStore) update(key string, value *sessionTransfer, expectedID string) error {
 	return s.commit(key, value, expectedID, true)
 }
 
 // replace supersedes the transfer named by expectedID instead of extending it.
 // A new transfer on the same binding is a separate operation, so it must not
-// inherit the previous transfer's interruption evidence or start time. Only an
-// explicit takeover of a finished transfer uses this path.
+// inherit the previous transfer's interruption evidence or start time.
 func (s *sessionTransferStore) replace(key string, value sessionTransfer, expectedID string) error {
 	if expectedID == "" {
 		return errors.New("replace requires a transfer identity")
@@ -164,6 +189,16 @@ func (s *sessionTransferStore) commit(key string, value *sessionTransfer, expect
 	var normalized sessionTransfer
 	if value != nil {
 		v := *value
+		if v.Direction == "outgoing" {
+			switch v.Status.State {
+			case "preparing", transferStatePrepareFailed:
+				if inherit && v.PreviousActivation == nil {
+					v.PreviousActivation = old.PreviousActivation
+				}
+			default:
+				v.PreviousActivation = nil
+			}
+		}
 		if inherit {
 			v.Interrupted = v.Interrupted || old.Interrupted
 			if old.Status.StartedAt != "" {

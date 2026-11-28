@@ -14,19 +14,20 @@
 - 支持 Chord 的 `confirm_ask_policy: deny` 自动拒绝通知，标明工具和 agent，无需用户回答确认。
 - 现在可以在 macOS 和 Linux 上通过 Homebrew 安装网关：`brew install keakon/tap/chord-gateway`。稳定版本会在四平台安装验证通过后自动打包进 tap。
 - SubAgent 完成通知现在使用 Chord 提供的完整报告，保留检查结果、限制和文件归因，去掉运行期提醒标签与邮箱路由头。报告为空时使用完成摘要；通知仍最多显示 1,000 个字符。
-- `/status` 与 `/queue` 现在会说明随会话恢复（接管、`/resume` 或重启）的队列：这些条目在你发消息前一直保持挂起，因此 `/queue` 会在每条挂起条目后标注 `(restored; send a message to run it)`，而不是把它当作普通排队输入列出。此前恢复的队列看起来已经就绪，实际仍在等待你继续。
+- 手动恢复或重启后，如果恢复队列仍暂停，`/status` 和 `/queue` 会说明这一状态。`/queue` 在每条挂起输入后标注 `(restored; send a message to run it)`。
 - SubAgent 发出的上下文压力提示现在会标明是哪个 agent 的上下文接近上限（取自 Chord 的 `target_agent_id`）。主会话的提示保持原有文案，主会话的后台任务结果也不再带多余的 `main` 标注。
 - `/status` 现在展示当前会话的工作流进度（`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`），数据来自 Chord 的 `workflow_run_changed` 事件与 `status` 快照。工作流进度更新不发聊天消息，切换会话后会清空上一会话的工作流记录。
 
 ### 变更
 
+- `/takeover` 在目标确认激活后自动接续正在执行的 agent。源端保存响应并结算其中的工具调用后才释放会话；原本等待或停止的 agent 保持原状态。
 - 微信文本输出现在接入其他平台共用的有界文本发送器。每次发送整体有上限——flow 回复 15 秒、普通任务输出 5 分钟，取该预算与调用方 deadline 中先到期者——不再由每个 2,048 字符的段落各自独立占用发送时间。整条输出还受 64 KiB 和 32 段上限约束，超限附截断提示并指向原 Chord 会话；某段失败后停止后续段落且不重试（未确认结果保持未知），`/status` 会显示最近一次部分发送的失败类别和已接受段数。
 - 飞书、Telegram、Discord、Slack 的配对、绑定等控制流程回复，发送预算从 5 分钟缩短为 15 秒，与 WeCom、DingTalk 一致。平台停止接收消息时，这类回复会在该预算内失败。普通任务输出仍使用 5 分钟预算。
 - Release 产物现在统一以 cgo 关闭构建，linux/amd64 二进制变为静态链接：此前链接 glibc 的动态二进制在 musl 系发行版（Alpine、BusyBox 容器）上会因加载器报错无法启动，现在可以直接运行，DNS 解析也统一使用 Go 内建 resolver，不再依赖宿主 libc。
 
 ### 修复
 
-- 在聊天中发起 `/takeover` 且不指定 `--timeout` 时，网关会在首次收到 `draining` 后继续观察。源端释放会话后，网关会恢复暂停的会话并通知聊天；无法确认安全移交时也会给出提示。
+- 在聊天中发起 `/takeover` 且不指定 `--timeout` 时，网关会在首次收到 `draining` 后继续观察。源端释放会话后，网关完成激活并在聊天中通知结果；无法确认移交时也会给出提示。
 - 网关托管的 Chord 进程在处理请求时意外退出，聊天现在会收到中断通知。网关不会重发该请求。
 - 钉钉未确认的文本发送现在在错误链中保留 `ErrDeliveryOutcomeUnknown`，包括请求在途取消。发送前的 token 获取失败与等待取消仍按确定未投递处理，未知结果仍不会重试。
 - Chord stdin 管道不支持写入截止时间时，写入也有超时上限，覆盖 Windows。watchdog 关闭管道以中断写入，随后杀死卡住的子进程；已经部分写入的命令不会重发。
@@ -37,6 +38,7 @@
 
 ### 不兼容变更
 
+- 会话接管需要支持检查点确认的 Chord 构建。先处理完未结束的移交，再配套升级 Chord 和网关；重新接管前须重启仍用旧版本的 Chord 进程。
 - 删除 `/queue pause` 和 `/queue resume`，与 Chord 保持一致：Chord 已没有可暂停的队列闸门。`/queue` 和 `/status` 不再显示闸门状态（此前对接当前 Chord 时显示为 `unknown gate`）。上一个任务失败、被取消或结果未知时，`/queue` 会在对应的「完成后执行」输入旁标出原因；你发出的下一个任务完成后，它就会执行。`/queue clear` 不变。
 
 ## v0.3.4 – 2026-10-27

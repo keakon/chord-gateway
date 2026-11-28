@@ -33,6 +33,10 @@ func (r *NotificationRouter) handleChordCommand(ws *config.Workspace, chatID str
 		}
 		return
 	}
+	if errors.Is(err, ErrSessionTransferred) {
+		r.sendTextForKey(procKey, chatID, "⚠️ "+err.Error()+".")
+		return
+	}
 	if err != nil {
 		log.Errorf("failed to get or spawn process workspace=%v error=%v", ws.ID, err)
 		r.sendTextForKey(procKey, chatID, "❌ Failed to connect to chord process.")

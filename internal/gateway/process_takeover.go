@@ -133,14 +133,19 @@ func (p *ChordProcess) processTransferEnvelope(env *HeadlessEnvelope) {
 	p.state.Transfer = &status
 	p.mu.Unlock()
 	value := sessionTransfer{Status: status, Direction: "outgoing", BindingInstanceID: p.bindingInstanceID}
-	_, exists, loadErr := m.transfers.Get(p.key)
+	previous, exists, loadErr := m.transfers.Get(p.key)
 	expected := ""
 	if exists {
 		expected = status.TransferID
 	}
 	persistErr := loadErr
 	if persistErr == nil {
-		persistErr = m.transfers.update(p.key, &value, expected)
+		if env.Type == "session_transfer_preparing" && previous.activated() && previous.BindingInstanceID == p.bindingInstanceID && previous.Status.SessionID == status.SessionID {
+			value.PreviousActivation = &previous.Status
+			persistErr = m.transfers.replace(p.key, value, previous.Status.TransferID)
+		} else {
+			persistErr = m.transfers.update(p.key, &value, expected)
+		}
 	}
 	if env.Type == "session_transfer_preparing" {
 		errorCode := ""
@@ -209,12 +214,17 @@ func (p *ChordProcess) recordTransferExit(code int) bool {
 		return true
 	}
 	expected := ""
+	replaceActivated := record.activated() && code == sessionTransferExitCode && record.BindingInstanceID == p.bindingInstanceID && record.Status.SessionID == status.SessionID
 	if exists {
-		if record.Direction != "outgoing" || record.BindingInstanceID != p.bindingInstanceID || !sameTransferIdentity(record.Status, status) {
+		if !replaceActivated && (record.Direction != "outgoing" || record.BindingInstanceID != p.bindingInstanceID || !sameTransferIdentity(record.Status, status)) {
 			return true
 		}
-		status = record.Status
-		expected = status.TransferID
+		expected = record.Status.TransferID
+		if replaceActivated {
+			record = sessionTransfer{Direction: "outgoing", BindingInstanceID: p.bindingInstanceID}
+		} else {
+			status = record.Status
+		}
 	} else {
 		record = sessionTransfer{Direction: "outgoing", BindingInstanceID: p.bindingInstanceID}
 	}
@@ -231,7 +241,12 @@ func (p *ChordProcess) recordTransferExit(code int) bool {
 		}
 	}
 	record.Status = status
-	if err = p.mgr.transfers.update(p.key, &record, expected); err != nil {
+	if replaceActivated {
+		err = p.mgr.transfers.replace(p.key, record, expected)
+	} else {
+		err = p.mgr.transfers.update(p.key, &record, expected)
+	}
+	if err != nil {
 		p.mgr.transfers.failClosed(err)
 		p.reportTransportError(fmt.Errorf("persist transfer exit guard: %w", err), false)
 		if p.mgr.pins != nil {
@@ -251,12 +266,16 @@ func (m *ChordManager) runTransferCLI(ctx context.Context, req takeoverRequest) 
 	return runTakeoverCLI(ctx, m.Config().ChordBinary(), req)
 }
 
-// Restore uses ordinary resume only. No failed restore is retried as fresh.
-func (m *ChordManager) restoreTransferredSession(ctx context.Context, key string, record sessionTransfer) (*ChordProcess, error) {
+func (m *ChordManager) restoreTransferredSession(ctx context.Context, key string, record sessionTransfer, publishRoute func() error) (*ChordProcess, error) {
 	m.lifecycleGate.RLock()
 	defer m.lifecycleGate.RUnlock()
 	release := m.acquireKeyLock(key)
 	defer release()
+	return m.restoreTransferredSessionLocked(ctx, key, record, publishRoute)
+}
+
+// The caller holds the lifecycle and binding locks, including on respawn.
+func (m *ChordManager) restoreTransferredSessionLocked(ctx context.Context, key string, record sessionTransfer, publishRoute func() error) (*ChordProcess, error) {
 	if m.shuttingDown.Load() {
 		return nil, ErrManagerShuttingDown
 	}
@@ -270,15 +289,28 @@ func (m *ChordManager) restoreTransferredSession(ctx context.Context, key string
 	if !ok || current.Status.TransferID != record.Status.TransferID {
 		return nil, errors.New("stale transfer")
 	}
-	if current.Direction != "incoming" || (current.Status.State != "released" && current.Status.State != "restoring") {
+	if current.Direction != "incoming" || current.Status.CheckpointID == "" || (current.Status.State != "released" && current.Status.State != "restoring" && !current.activated()) {
 		return nil, errors.New("source has not released session")
 	}
 	record = current
+	if record.activated() && !m.matchesActivatedPin(key, record) {
+		return nil, fmt.Errorf("activated takeover no longer owns this binding: %w", ErrSessionTransferred)
+	}
 	p := m.GetProcessForKey(key)
-	if p != nil && p.Alive() {
+	if p != nil && ingressTakeoverProcessActive(p) {
 		p.mu.RLock()
 		matches := p.restoringTransferID == record.Status.TransferID && p.bindingInstanceID == record.Status.TargetInstanceID
+		alreadyConfirmed := record.activated() && !p.inputBlockedLocked() && p.stdin != nil && p.state.SessionID == record.Status.SessionID &&
+			p.bindingInstanceID == record.BindingInstanceID && p.expectedCheckpointID == record.Status.CheckpointID
 		p.mu.RUnlock()
+		if alreadyConfirmed {
+			if publishRoute != nil {
+				if err = publishRoute(); err != nil {
+					return nil, err
+				}
+			}
+			return p, nil
+		}
 		if !matches {
 			return nil, errors.New("target_not_ready: binding already owns another process")
 		}
@@ -288,12 +320,14 @@ func (m *ChordManager) restoreTransferredSession(ctx context.Context, key string
 				return nil, err
 			}
 		}
-		record.Status.State = "restoring"
-		record.BindingInstanceID = record.Status.TargetInstanceID
-		if err = m.transfers.update(key, &record, record.Status.TransferID); err != nil {
-			return nil, err
+		if !record.activated() {
+			record.Status.State = "restoring"
+			record.BindingInstanceID = record.Status.TargetInstanceID
+			if err = m.transfers.update(key, &record, record.Status.TransferID); err != nil {
+				return nil, err
+			}
 		}
-		p, err = m.spawnWithArgsForKeyLocked(key, "--resume", record.Status.SessionID, "--gateway-instance", record.Status.TargetInstanceID, "--gateway-transfer-id", record.Status.TransferID)
+		p, err = m.spawnWithArgsForKeyLocked(key, "--resume", record.Status.SessionID, "--gateway-instance", record.Status.TargetInstanceID, "--gateway-transfer-id", record.Status.TransferID, gatewayCheckpointFlag, record.Status.CheckpointID)
 		if err != nil {
 			return nil, err
 		}
@@ -311,26 +345,67 @@ func (m *ChordManager) restoreTransferredSession(ctx context.Context, key string
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err = m.publishGuardedBinding(p, record, record.Status.SessionID, true); err != nil {
+	if err = m.pinTransferredBinding(p, record); err != nil {
 		return nil, err
+	}
+	activation, err := p.confirmTransferredBinding(ctx, record.Status)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	if !p.matchesTakeoverTargetLocked(activation) {
+		p.mu.Unlock()
+		return nil, errors.New("target changed after takeover confirmation")
+	}
+	if m.shuttingDown.Load() {
+		p.mu.Unlock()
+		return nil, ErrManagerShuttingDown
+	}
+	record.Status.State = transferStateActivated
+	record.BindingInstanceID = record.Status.TargetInstanceID
+	if err = m.transfers.update(key, &record, record.Status.TransferID); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	p.restoringTransferID = ""
+	p.bindingGuard = false
+	p.autoRestart = true
+	p.readyPaused = false
+	if p.state.PausedInputs != nil {
+		inputs := *p.state.PausedInputs
+		inputs.Paused = false
+		p.state.PausedInputs = &inputs
+	}
+	p.mu.Unlock()
+	if publishRoute != nil {
+		if err := publishRoute(); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
 
-// The caller holds the binding lifecycle lock. Keep the stdin mutex through
-// publication so EOF or termination cannot invalidate readiness between checking
-// the target and clearing its durable guard.
-func (m *ChordManager) publishGuardedBinding(p *ChordProcess, record sessionTransfer, session string, paused bool) error {
+func (m *ChordManager) matchesActivatedPin(key string, record sessionTransfer) bool {
+	return record.activated() && record.BindingInstanceID != "" && record.BindingInstanceID == record.Status.TargetInstanceID &&
+		m.pins != nil && m.pins.Get(pinKeyForBinding(key)) == record.Status.SessionID
+}
+
+func (m *ChordManager) pinTransferredBinding(p *ChordProcess, record sessionTransfer) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	status := record.Status
+	if !p.matchesTakeoverTargetLocked(p.takeoverActivationLocked(status)) || !p.readyPaused || p.state.PausedInputs == nil {
+		return errors.New("restore_failed: target did not report ready_paused")
+	}
+	return m.pinReadyBindingLocked(p, status.SessionID)
+}
+
+func (m *ChordManager) pinReadyBindingLocked(p *ChordProcess, session string) error {
 	if m.shuttingDown.Load() {
 		return ErrManagerShuttingDown
 	}
 	if p.stdin == nil || p.exited || p.stoppedByGateway || p.state.SessionID == "" || session != "" && p.state.SessionID != session {
 		return errors.New("session readiness not confirmed: target disconnected")
-	}
-	if paused && (p.workspacePath != record.Status.Workspace || !p.readyPaused || p.state.PausedInputs == nil || !p.state.PausedInputs.Paused || p.restoringTransferID != record.Status.TransferID || p.bindingInstanceID != record.Status.TargetInstanceID) {
-		return errors.New("restore_failed: target did not report ready_paused")
 	}
 	if m.pins == nil {
 		return errors.New("session pin store unavailable")
@@ -338,6 +413,10 @@ func (m *ChordManager) publishGuardedBinding(p *ChordProcess, record sessionTran
 	if err := m.pins.Set(p.sessionPinKey(), p.state.SessionID); err != nil {
 		return fmt.Errorf("pin restored session: %w", err)
 	}
+	return nil
+}
+
+func (m *ChordManager) clearBindingGuardLocked(p *ChordProcess, record sessionTransfer) error {
 	if m.shuttingDown.Load() {
 		return ErrManagerShuttingDown
 	}
@@ -376,7 +455,7 @@ func transferRestoreArgs(args []string) (id, instance string) {
 	return
 }
 
-func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session string) (retErr error) {
+func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session string, expectedID ...string) (retErr error) {
 	m.lifecycleGate.RLock()
 	defer m.lifecycleGate.RUnlock()
 	release := m.acquireKeyLock(key)
@@ -384,11 +463,22 @@ func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session s
 	if m.shuttingDown.Load() {
 		return ErrManagerShuttingDown
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	record, ok, err := m.transfers.Get(key)
 	if err != nil {
 		return err
 	}
+	// Queued IM commands own only the guard captured at reception. Check it
+	// under the same key lock that serializes replacement and guard deletion.
+	if len(expectedID) != 0 && (!ok || record.Status.TransferID != expectedID[0] || record.activated()) {
+		return errIngressTargetExpired
+	}
 	if !ok {
+		return ErrSessionTransferred
+	}
+	if len(expectedID) != 0 && record.Direction == "incoming" && (ingressTakeoverPending(record.Status.State) || record.Status.State == "save_failed") {
 		return ErrSessionTransferred
 	}
 	if p := m.GetProcessForKey(key); p != nil {
@@ -399,8 +489,8 @@ func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session s
 				return err
 			}
 		}
-		if p.Alive() {
-			return errors.New("source or target is still active; finish the transfer before changing the session")
+		if ingressTakeoverProcessActive(p) {
+			return fmt.Errorf("source or target is still active: %w", ErrSessionTransferred)
 		}
 	}
 	args := []string{}
@@ -427,7 +517,15 @@ func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session s
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return m.publishGuardedBinding(p, record, session, false)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.pinReadyBindingLocked(p, session); err != nil {
+		return err
+	}
+	return m.clearBindingGuardLocked(p, record)
 }
 
 var transferReadyTimeout = 10 * time.Second
@@ -460,7 +558,7 @@ func (p *ChordProcess) markTransferInterrupted() {
 		return
 	}
 	record, ok, err := p.mgr.transfers.Get(p.key)
-	if err != nil || !ok || record.BindingInstanceID != p.bindingInstanceID {
+	if err != nil || !ok || record.activated() || record.BindingInstanceID != p.bindingInstanceID {
 		return
 	}
 	record.Interrupted = true
@@ -507,6 +605,9 @@ func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProces
 			return nil, errProcessBusy
 		}
 	}
+	if err := m.retireActivatedTransferLocked(key); err != nil {
+		return nil, err
+	}
 	if session != "" {
 		if m.pins != nil {
 			if err := m.pins.Set(pinKeyForBinding(key), session); err != nil {
@@ -526,7 +627,20 @@ func (m *ChordManager) publishSessionPin(p *ChordProcess, session string) error 
 	if m.GetProcessForKey(p.key) != p || m.transferBlocked(p.key) || p.transferActive() {
 		return nil
 	}
+	if m.pins.Get(p.sessionPinKey()) != session {
+		if err := m.retireActivatedTransferLocked(p.key); err != nil {
+			return err
+		}
+	}
 	return m.pins.Set(p.sessionPinKey(), session)
+}
+
+func (m *ChordManager) retireActivatedTransferLocked(key string) error {
+	record, _, err := m.transfers.Get(key)
+	if err != nil || !record.activated() {
+		return err
+	}
+	return m.transfers.update(key, nil, record.Status.TransferID)
 }
 
 // Failure cleanup applies only to the exact process that failed the resume.
@@ -562,12 +676,22 @@ func (m *ChordManager) reopenUnfrozenSource(key string, status TransferStatus) e
 	if !matches || status.State != transferStatePrepareFailed {
 		return errors.New("source has not confirmed open admission")
 	}
-	_, ok, err := m.transfers.Get(key)
+	record, ok, err := m.transfers.Get(key)
 	if err != nil {
 		return err
 	}
 	if ok {
-		if err = m.transfers.update(key, nil, status.TransferID); err != nil {
+		switch {
+		case record.activated() && record.BindingInstanceID == p.bindingInstanceID && record.Status.SessionID == status.SessionID:
+			// The preparing write may have failed after replacing the file.
+			err = m.transfers.update(key, &record, record.Status.TransferID)
+		case record.Status.TransferID == status.TransferID && record.PreviousActivation != nil:
+			previous := sessionTransfer{Status: *record.PreviousActivation, Direction: "incoming", BindingInstanceID: record.BindingInstanceID}
+			err = m.transfers.replace(key, previous, status.TransferID)
+		default:
+			err = m.transfers.update(key, nil, status.TransferID)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -591,7 +715,7 @@ func (m *ChordManager) persistObservedTransfer(key string, record sessionTransfe
 			return errors.New("stale transfer")
 		}
 		// A source observer cannot undo target restoration already in progress.
-		if current.Direction == "incoming" && current.Status.State == "restoring" {
+		if current.activated() || current.Direction == "incoming" && current.Status.State == "restoring" {
 			return nil
 		}
 		current.Status = record.Status

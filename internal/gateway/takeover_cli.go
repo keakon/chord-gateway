@@ -8,12 +8,14 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
 
 const sessionTransferExitCode = 20
 const takeoverMaxJSONBytes = 64 * 1024
+const gatewayCheckpointFlag = "--gateway-checkpoint-id"
 
 type takeoverRequest struct {
 	Action           string
@@ -112,8 +114,7 @@ func (w *boundedCLIOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Capability discovery protects ordinary owned operation with a binary that
-// has no takeover support. It does not negotiate a second takeover protocol.
+// Do not start a transfer if this binary cannot load and confirm its checkpoint.
 func probeGatewayManaged(ctx context.Context, binary string) bool {
 	cmd := exec.CommandContext(ctx, binary, "headless", "--help")
 	cmd.WaitDelay = 2 * time.Second
@@ -122,5 +123,10 @@ func probeGatewayManaged(ctx context.Context, binary string) bool {
 	output := &boundedCLIOutput{}
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
-	return cmd.Run() == nil && strings.Contains(string(output.data), "--gateway-managed") && strings.Contains(string(output.data), "--gateway-instance")
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	flags := strings.Fields(string(output.data))
+	return slices.Contains(flags, "--gateway-managed") && slices.Contains(flags, "--gateway-instance") &&
+		slices.Contains(flags, "--gateway-transfer-id") && slices.Contains(flags, gatewayCheckpointFlag)
 }

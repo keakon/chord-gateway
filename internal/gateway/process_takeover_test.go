@@ -242,10 +242,12 @@ func takeoverRestoreBinary(t *testing.T, eventType, session, transfer, binding, 
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "fake-target")
 	args := filepath.Join(dir, "args")
-	payload, _ := json.Marshal(map[string]any{"type": eventType, "payload": map[string]any{"session_id": session, "transfer_id": transfer, "binding_instance_id": binding, "workspace": workspace, "runtime_id": "runtime-target", "session_epoch": 2, "paused_inputs": PausedInputs{Paused: true}}})
-	script := "#!/bin/sh\nif [ \"$2\" = '--help' ]; then printf '%s\\n' '--gateway-managed --gateway-instance --gateway-transfer-id'; exit 0; fi\nprintf '%s\\n' \"$@\" > " + shellQuote(args) + "\nprintf '%s\\n' " + shellQuote(string(payload)) + "\n"
+	payload, _ := json.Marshal(map[string]any{"type": eventType, "payload": map[string]any{"session_id": session, "transfer_id": transfer, "checkpoint_id": "checkpoint-1", "binding_instance_id": binding, "workspace": workspace, "runtime_id": "runtime-target", "session_epoch": 2, "paused_inputs": PausedInputs{Paused: true}}})
+	script := "#!/bin/sh\nif [ \"$2\" = '--help' ]; then printf '%s\\n' '--gateway-managed --gateway-instance --gateway-transfer-id " + gatewayCheckpointFlag + "'; exit 0; fi\nprintf '%s\\n' \"$@\" > " + shellQuote(args) + "\nprintf '%s\\n' " + shellQuote(string(payload)) + "\n"
 	if eventType == "ready_paused" && session == "session-1" && transfer == "transfer-1" && binding == "target-1" {
-		script += "while IFS= read -r line; do :; done\n"
+		script += "while IFS= read -r line; do\n" +
+			"  case \"$line\" in *'\"type\":\"session_transfer_confirm\"'*) printf '{\"type\":\"session_transfer_confirmed\",\"payload\":%s}\\n' \"$line\";; esac\n" +
+			"done\n"
 	} else {
 		script += "exit 1\n"
 	}
@@ -253,6 +255,51 @@ func takeoverRestoreBinary(t *testing.T, eventType, session, transfer, binding, 
 		t.Fatal(err)
 	}
 	return binary, args
+}
+
+func TestOrdinaryBindingWorksWithoutTakeoverConfirmation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake headless uses a POSIX shell")
+	}
+	workspace := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "fake-headless")
+	const script = `#!/bin/sh
+if [ "$2" = '--help' ]; then
+  printf '%s\n' '--gateway-managed --gateway-instance --gateway-transfer-id'
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in --gateway-*) exit 1;; esac
+done
+printf '%s\n' '{"type":"ready","seq":1,"payload":{"session_id":"session-1","runtime_id":"runtime-1","session_epoch":1}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"send"'*) printf '%s\n' '{"type":"input_result","seq":2,"payload":{"request_id":"input-1","status":"started"}}';;
+  esac
+done
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{ChordPath: binary, Workspaces: []config.Workspace{{ID: "test", Path: workspace}}}
+	m := newTestChordManager(cfg)
+	t.Cleanup(func() { m.StopAll(time.Second) })
+	if m.gatewayManagedSupported() {
+		t.Fatal("binary without checkpoint support is eligible for takeover")
+	}
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	p, err := m.GetOrSpawnForKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 5*time.Second, func() bool { return p.State().SessionID == "session-1" }, "ordinary binding ready", procDiagnostics(p))
+	if err := p.SendUserMessageWithRequestID("Start the request.", "input-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 5*time.Second, func() bool {
+		result := p.State().LastInputResult
+		return result != nil && result.RequestID == "input-1" && result.Status == inputStarted
+	}, "ordinary input receipt", procDiagnostics(p))
 }
 
 func TestTransferredRestoreRequiresMatchingReadyPausedAndNeverFresh(t *testing.T) {
@@ -302,15 +349,16 @@ func TestTransferredRestoreRequiresMatchingReadyPausedAndNeverFresh(t *testing.T
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			p, err := m.restoreTransferredSession(ctx, key, record)
+			p, err := m.restoreTransferredSession(ctx, key, record, nil)
 			args, readErr := os.ReadFile(argsFile)
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
 			requireContains(t, string(args), "--resume\nsession-1\n")
 			requireContains(t, string(args), "--gateway-transfer-id\ntransfer-1\n")
+			requireContains(t, string(args), "--gateway-checkpoint-id\ncheckpoint-1\n")
 			if tt.good {
-				if err != nil || p == nil || !p.readyPaused || m.transferBlocked(key) || m.pins.Get(key) != "session-1" {
+				if err != nil || p == nil || p.State().PausedInputs.Paused || m.transferBlocked(key) || m.pins.Get(key) != "session-1" {
 					t.Fatalf("restore p=%v err=%v blocked=%v pin=%q", p, err, m.transferBlocked(key), m.pins.Get(key))
 				}
 			} else {
@@ -396,6 +444,45 @@ func TestTransferExitGuardWriterFailureFailsClosed(t *testing.T) {
 	}
 }
 
+func TestTransferredTargetRetriesLostConfirmationAfterStatusRefresh(t *testing.T) {
+	m, _, _ := newTakeoverTestProcess(t)
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	record := takeoverTestRecord("restoring")
+	record.Direction, record.Status.TargetKind = "incoming", "gateway"
+	if err := m.transfers.update(key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	installIngressPausedTarget(m, key, record.Status)
+	p := m.GetProcessForKey(key)
+	ack := p.stdin
+	var confirms int
+	p.stdin = ingressTakeoverTargetWriter(func(data []byte) (int, error) {
+		if strings.Contains(string(data), transferConfirmCommand) {
+			confirms++
+			if confirms == 1 {
+				return len(data), nil // target activated but its receipt was lost
+			}
+			return ack.Write(data)
+		}
+		go p.processEnvelope(&HeadlessEnvelope{Type: "status_response", Payload: json.RawMessage(`{"session_id":"session-1","paused_inputs":{"paused":false}}`)})
+		return len(data), nil
+	})
+	wait, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := m.restoreTransferredSession(wait, key, record, nil); !errors.Is(err, context.DeadlineExceeded) || confirms != 1 || !m.transferBlocked(key) {
+		t.Fatalf("lost confirmation: writes=%d err=%v", confirms, err)
+	}
+	retry, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	snapshot, err := p.WaitStatus(retry)
+	if err != nil || snapshot.PausedInputs == nil || snapshot.PausedInputs.Paused {
+		t.Fatalf("status did not observe target activation: inputs=%+v err=%v", snapshot.PausedInputs, err)
+	}
+	if got, err := m.restoreTransferredSession(retry, key, record, nil); err != nil || got != p || confirms != 2 || m.transferBlocked(key) {
+		t.Fatalf("same target did not confirm on retry: writes=%d err=%v", confirms, err)
+	}
+}
+
 func TestTransferredReadyTargetPinFailureCanRetrySameProcess(t *testing.T) {
 	workspace := t.TempDir()
 	binary, _ := takeoverRestoreBinary(t, "ready_paused", "session-1", "transfer-1", "target-1", workspace)
@@ -432,7 +519,7 @@ func TestTransferredReadyTargetPinFailureCanRetrySameProcess(t *testing.T) {
 	m.pins.writer = func(string, []byte, os.FileMode) error { return errors.New("pin disk unavailable") }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if p, err := m.restoreTransferredSession(ctx, key, record); err == nil || p != nil {
+	if p, err := m.restoreTransferredSession(ctx, key, record, nil); err == nil || p != nil {
 		t.Fatalf("pin failure accepted p=%v error=%v", p, err)
 	}
 	existing := m.GetProcessForKey(key)
@@ -443,9 +530,134 @@ func TestTransferredReadyTargetPinFailureCanRetrySameProcess(t *testing.T) {
 		t.Fatalf("pin failure admitted input: %v", err)
 	}
 	m.pins.writer = originalWriter
-	p, err := m.restoreTransferredSession(ctx, key, record)
+	p, err := m.restoreTransferredSession(ctx, key, record, nil)
 	if err != nil || p != existing || m.transferBlocked(key) || m.pins.Get(key) != "session-1" {
 		t.Fatalf("retry spawned new target or failed to publish existing target: %v", err)
+	}
+}
+
+func TestActivatedTransferReconfirmsAfterRestart(t *testing.T) {
+	workspace := t.TempDir()
+	binary, argsPath := takeoverRestoreBinary(t, "ready_paused", "session-1", "transfer-1", "target-1", workspace)
+	cfg := &config.Config{ChordPath: binary, Workspaces: []config.Workspace{{ID: "test", Path: workspace}}}
+	transferDir, pinDir := t.TempDir(), t.TempDir()
+	newManager := func() *ChordManager {
+		m := newTestChordManager(cfg)
+		m.takeoverCLI = func(context.Context, string, takeoverRequest) (TransferStatus, error) {
+			t.Error("restore queried the source")
+			return TransferStatus{}, errors.New("unexpected source query")
+		}
+		m.transfers, m.pins = newSessionTransferStore(transferDir), newSessionPinStore(pinDir)
+		if err := errors.Join(m.transfers.Load(), m.pins.Load()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.StopAll(time.Second) })
+		return m
+	}
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	m := newManager()
+	record := takeoverTestRecord("released")
+	record.Direction, record.Status.TargetKind, record.Status.Workspace = "incoming", "gateway", workspace
+	if err := m.transfers.update(key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first, err := m.restoreTransferredSession(ctx, key, record, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.StopAll(time.Second)
+	select {
+	case <-first.waitDone:
+	case <-ctx.Done():
+		t.Fatal("first runtime did not exit")
+	}
+
+	m = newManager()
+	current, ok, err := m.transfers.Get(key)
+	if err != nil || !ok || !m.matchesActivatedPin(key, current) || m.transferBlocked(key) {
+		t.Fatalf("reloaded confirmed transfer=%+v error=%v", current, err)
+	}
+	second, err := m.GetOrSpawnForKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || second.State().PausedInputs.Paused || second.transferActive() {
+		t.Fatal("restarted binding did not complete its own confirmation")
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireContains(t, string(args), "--gateway-checkpoint-id\ncheckpoint-1\n")
+	if err := second.SendUserMessage("continue the task"); err != nil {
+		t.Fatal(err)
+	}
+	outgoing := TransferStatus{BindingInstanceID: "target-1", TransferID: "next-transfer", SessionID: "session-1",
+		SourceRuntimeID: "runtime-target", SourceSessionEpoch: 2, Workspace: workspace, TargetKind: "tui", TargetInstanceID: "next-target"}
+	second.processEnvelope(takeoverEnvelope(t, "session_transfer_preparing", outgoing))
+	replaced, _, err := m.transfers.Get(key)
+	if err != nil || replaced.Direction != "outgoing" || replaced.Status.TransferID != outgoing.TransferID || !m.transferBlocked(key) {
+		t.Fatalf("next transfer did not replace the confirmation: %+v error=%v", replaced, err)
+	}
+}
+
+func TestActivatedTransferWithMissingPinFailsClosed(t *testing.T) {
+	workspace := t.TempDir()
+	binary, argsPath := takeoverRestoreBinary(t, "ready_paused", "session-1", "transfer-1", "target-1", workspace)
+	cfg := &config.Config{ChordPath: binary, Workspaces: []config.Workspace{{ID: "test", Path: workspace}}}
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	for _, tc := range []struct {
+		name      string
+		pin       string
+		corrupted bool
+	}{
+		{name: "missing"},
+		{name: "mismatched", pin: "session-other"},
+		{name: "corrupted", corrupted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(argsPath); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			stateDir := t.TempDir()
+			record := takeoverTestRecord("released")
+			record.Direction, record.Status.TargetKind = "incoming", "gateway"
+			record.Status.State, record.Status.Workspace = transferStateActivated, workspace
+			record.BindingInstanceID = record.Status.TargetInstanceID
+			transfers := newSessionTransferStore(stateDir)
+			if err := transfers.update(key, &record, ""); err != nil {
+				t.Fatal(err)
+			}
+			pins := newSessionPinStore(stateDir)
+			if tc.pin != "" {
+				if err := pins.Set(pinKeyForBinding(key), tc.pin); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.corrupted {
+				if err := os.WriteFile(pins.path, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			m := NewChordManager(cfg, &config.Paths{StateDir: stateDir})
+			t.Cleanup(func() { m.StopAll(time.Second) })
+			if p, err := m.GetOrSpawnForKey(key); p != nil || !errors.Is(err, ErrSessionTransferred) {
+				t.Fatalf("automatic recovery = (%v, %v), want transfer guard", p, err)
+			}
+			stored, ok, err := m.transfers.Get(key)
+			if err != nil || !ok || !stored.activated() {
+				t.Fatalf("activated transfer was not retained: record=%+v present=%t error=%v", stored, ok, err)
+			}
+			if got := m.pins.Get(pinKeyForBinding(key)); got != tc.pin {
+				t.Fatalf("session pin changed to %q, want %q", got, tc.pin)
+			}
+			if _, err := os.Stat(argsPath); !os.IsNotExist(err) {
+				t.Fatalf("automatic recovery spawned Chord: stat args error=%v", err)
+			}
+		})
 	}
 }
 
@@ -454,8 +666,9 @@ func TestRestoredReadyDistinguishesZeroEpochFromMissingEpoch(t *testing.T) {
 		t.Run(map[bool]string{false: "missing", true: "zero"}[present], func(t *testing.T) {
 			_, p, _ := newTakeoverTestProcess(t)
 			p.restoringTransferID = "transfer-1"
+			p.expectedCheckpointID = "checkpoint-1"
 			p.readySignal = make(chan struct{})
-			payload := map[string]any{"session_id": "session-1", "transfer_id": "transfer-1", "binding_instance_id": p.bindingInstanceID, "runtime_id": "runtime-target", "workspace": "/workspace", "paused_inputs": PausedInputs{Paused: true}}
+			payload := map[string]any{"session_id": "session-1", "transfer_id": "transfer-1", "checkpoint_id": p.expectedCheckpointID, "binding_instance_id": p.bindingInstanceID, "runtime_id": "runtime-target", "workspace": "/workspace", "paused_inputs": PausedInputs{Paused: true}}
 			if present {
 				payload["session_epoch"] = uint64(0)
 			}

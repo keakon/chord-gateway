@@ -24,8 +24,8 @@ func testPausedInputs() *PausedInputs {
 }
 
 func TestPausedInputProjectionRestoresAndReconcilesStatus(t *testing.T) {
-	p := &ChordProcess{bindingInstanceID: "binding-1", restoringTransferID: "transfer-1", expectedSessionID: "session-1", readySignal: make(chan struct{}), eventLogf: func(string, ...any) {}}
-	payload := map[string]any{"session_id": "session-1", "runtime_id": "runtime-1", "session_epoch": 1, "transfer_id": "transfer-1", "binding_instance_id": "binding-1", "paused_inputs": testPausedInputs()}
+	p := &ChordProcess{bindingInstanceID: "binding-1", restoringTransferID: "transfer-1", expectedSessionID: "session-1", expectedCheckpointID: "checkpoint-1", readySignal: make(chan struct{}), eventLogf: func(string, ...any) {}}
+	payload := map[string]any{"session_id": "session-1", "runtime_id": "runtime-1", "session_epoch": 1, "transfer_id": "transfer-1", "checkpoint_id": "checkpoint-1", "binding_instance_id": "binding-1", "paused_inputs": testPausedInputs()}
 	data, _ := json.Marshal(payload)
 	p.processEnvelope(&HeadlessEnvelope{Type: "ready_paused", Seq: 3, Payload: data})
 	select {
@@ -41,7 +41,7 @@ func TestPausedInputProjectionRestoresAndReconcilesStatus(t *testing.T) {
 	for _, want := range []string{"Paused", "Pending inputs: 2", "main · input-1", "Review the document", "1 attachments", "task-2 · input-2"} {
 		requireContains(t, text, want)
 	}
-	// A fresh status records explicit continuation and leaves only the parked
+	// A fresh status records continuation and leaves only the parked
 	// owner's input. A stale status cannot resurrect the old paused queue.
 	remaining := &PausedInputs{PendingInputCount: 1, Inputs: []PausedInputSummary{testPausedInputs().Inputs[1]}}
 	data, _ = json.Marshal(StatusResponse{SessionID: "session-1", PausedInputs: remaining})
@@ -80,8 +80,8 @@ func TestInvalidPausedInputProjectionCannotPublishReady(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &ChordProcess{bindingInstanceID: "binding-1", restoringTransferID: "transfer-1", expectedSessionID: "session-1", readySignal: make(chan struct{})}
-			payload, _ := json.Marshal(map[string]any{"session_id": "session-1", "runtime_id": "runtime-1", "session_epoch": 1, "transfer_id": "transfer-1", "binding_instance_id": "binding-1", "paused_inputs": tt.value})
+			p := &ChordProcess{bindingInstanceID: "binding-1", restoringTransferID: "transfer-1", expectedSessionID: "session-1", expectedCheckpointID: "checkpoint-1", readySignal: make(chan struct{})}
+			payload, _ := json.Marshal(map[string]any{"session_id": "session-1", "runtime_id": "runtime-1", "session_epoch": 1, "transfer_id": "transfer-1", "checkpoint_id": "checkpoint-1", "binding_instance_id": "binding-1", "paused_inputs": tt.value})
 			p.processEnvelope(&HeadlessEnvelope{Type: "ready_paused", Payload: payload})
 			select {
 			case <-p.readySignal:
@@ -130,20 +130,35 @@ func TestPausedInputsVisibleThroughTargetRestoreAndStatusCommand(t *testing.T) {
 	}
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "headless-test")
+	allowConfirmation := filepath.Join(dir, "allow-confirmation")
 	workspace := t.TempDir()
-	ready, _ := json.Marshal(map[string]any{"type": "ready_paused", "payload": map[string]any{"workspace": workspace, "session_id": "session-1", "runtime_id": "runtime-1", "session_epoch": 1, "binding_instance_id": "target-1", "transfer_id": "transfer-1", "paused_inputs": testPausedInputs()}})
-	snapshot, _ := json.Marshal(HeadlessEnvelope{Type: "status_response", Seq: 1, Payload: mustPausedStatusJSON(t)})
-	script := "#!/bin/sh\nprintf '%s\\n' " + shellQuote(string(ready)) + "\nwhile IFS= read -r line; do\ncase \"$line\" in *'\"type\":\"status\"'*) printf '%s\\n' " + shellQuote(string(snapshot)) + ";; esac\ndone\n"
+	cfg := &config.Config{IMs: []config.IMAdapterConfig{{Wechat: &config.WechatConfig{ChatBindings: map[string]string{"chat": "test"}}}}, ChordPath: binary, Workspaces: []config.Workspace{{ID: "test", Path: workspace}}}
+	record := takeoverTestRecord("released")
+	record.Direction, record.Status.TargetKind, record.Status.Workspace = "incoming", "gateway", workspace
+	ready, _ := json.Marshal(map[string]any{"type": "ready_paused", "payload": map[string]any{
+		"workspace": workspace, "session_id": record.Status.SessionID, "runtime_id": "runtime-target", "session_epoch": 2,
+		"binding_instance_id": record.Status.TargetInstanceID, "transfer_id": record.Status.TransferID, "checkpoint_id": record.Status.CheckpointID, "paused_inputs": testPausedInputs(),
+	}})
+	inputs := testPausedInputs()
+	inputs.Paused = false
+	status, _ := json.Marshal(StatusResponse{SessionID: record.Status.SessionID, PausedInputs: inputs})
+	snapshot, _ := json.Marshal(HeadlessEnvelope{Type: "status_response", Seq: 1, Payload: status})
+	script := "#!/bin/sh\nprintf '%s\\n' " + shellQuote(string(ready)) + "\nwhile IFS= read -r line; do\ncase \"$line\" in\n" +
+		"  *'\"type\":\"" + transferConfirmCommand + "\"'*)\n" +
+		"    if [ -f " + shellQuote(allowConfirmation) + " ]; then\n" +
+		"      printf '{\"type\":\"" + transferConfirmedEvent + "\",\"payload\":%s}\\n' \"$line\"\n" +
+		"    else\n" +
+		"      printf '{\"type\":\"" + transferConfirmedEvent + "\",\"payload\":{\"error\":\"fixture declined confirmation\",%s}\\n' \"${line#?}\"\n" +
+		"    fi;;\n" +
+		"  *'\"type\":\"status\"'*) printf '%s\\n' " + shellQuote(string(snapshot)) + ";;\n" +
+		"esac\ndone\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{IMs: []config.IMAdapterConfig{{Wechat: &config.WechatConfig{ChatBindings: map[string]string{"chat": "test"}}}}, ChordPath: binary, Workspaces: []config.Workspace{{ID: "test", Path: workspace}}}
 	m := newTestChordManager(cfg)
 	m.transfers = newSessionTransferStore(t.TempDir())
 	m.pins = newSessionPinStore(t.TempDir())
 	key := processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}.String()
-	record := takeoverTestRecord("released")
-	record.Direction, record.Status.TargetKind, record.Status.Workspace = "incoming", "gateway", cfg.Workspaces[0].Path
 	// A source count can be stale; ready notification must use the target's page.
 	record.Status.PendingInputs = 99
 	if err := m.transfers.update(key, &record, ""); err != nil {
@@ -170,29 +185,29 @@ func TestPausedInputsVisibleThroughTargetRestoreAndStatusCommand(t *testing.T) {
 		}
 	})
 	router.observeTakeover(&cfg.Workspaces[0], "chat", key, false, nil, testChatOperation(t, router.mgr, key))
+	pendingTarget := m.GetProcessForKey(key)
+	if pendingTarget == nil || !m.transferBlocked(key) || !pendingTarget.transferActive() {
+		t.Fatal("a declined confirmation did not retain the paused target and its input guard")
+	}
+	requireContains(t, adapter.lastMessage().text, "Target restore unconfirmed")
+	if err := os.WriteFile(allowConfirmation, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	router.observeTakeover(&cfg.Workspaces[0], "chat", key, false, nil, testChatOperation(t, router.mgr, key))
 	text := adapter.lastMessage().text
-	for _, want := range []string{"ready_paused", "Pending inputs: 2", "main · input-1", "Review the document", "task-2 · input-2"} {
+	for _, want := range []string{"State: " + transferStateActivated, "Pending inputs: 2", "main · input-1", "Review the document", "task-2 · input-2"} {
 		requireContains(t, text, want)
 	}
-	if m.transferBlocked(key) || m.pins.Get(pinKeyForBinding(key)) != "session-1" || strings.Contains(text, "Pending inputs: 99") {
+	if m.GetProcessForKey(key) != pendingTarget || m.transferBlocked(key) || m.pins.Get(pinKeyForBinding(key)) != record.Status.SessionID || strings.Contains(text, "Pending inputs: 99") {
 		t.Fatal("target was not published from its own paused input snapshot")
 	}
 	router.dispatchMessage(im.IncomingMessage{IMType: "wechat", ChatID: "chat", Text: "/status"})
 	text = adapter.lastMessage().text
-	for _, want := range []string{"Paused", "Pending inputs: 2", "Review the document", "task-2 · input-2"} {
+	for _, want := range []string{"Idle", "Pending inputs: 2", "Review the document", "task-2 · input-2"} {
 		requireContains(t, text, want)
 	}
 	guardData, err := os.ReadFile(m.transfers.path)
 	if err != nil || strings.Contains(string(guardData), "Review the document") {
 		t.Fatal("input preview was persisted in transfer guards")
 	}
-}
-
-func mustPausedStatusJSON(t *testing.T) json.RawMessage {
-	t.Helper()
-	data, err := json.Marshal(StatusResponse{SessionID: "session-1", PausedInputs: testPausedInputs()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
 }

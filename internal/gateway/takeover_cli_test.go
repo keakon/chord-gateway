@@ -29,6 +29,26 @@ func takeoverTestCLI(t *testing.T, stdout string, exitCode string) (string, stri
 	return binary, argsPath
 }
 
+func TestProbeGatewayManagedRequiresTakeoverCheckpoint(t *testing.T) {
+	const flags = "--gateway-managed --gateway-instance --gateway-transfer-id"
+	for _, tc := range []struct {
+		name, help string
+		want       bool
+	}{
+		{"missing checkpoint", flags, false},
+		{"with checkpoint", flags + " " + gatewayCheckpointFlag, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binary, _ := takeoverTestCLI(t, tc.help, "0")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if got := probeGatewayManaged(ctx, binary); got != tc.want {
+				t.Fatalf("takeover capability=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTakeoverCLIContractAndErrors(t *testing.T) {
 	req := takeoverRequest{Action: "start", SessionID: "session-1", TransferID: "transfer-1", TargetInstanceID: "target-1", Workspace: "/workspace", StateDir: "/state"}
 	base := takeoverTestRecord("draining").Status

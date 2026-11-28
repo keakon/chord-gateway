@@ -149,6 +149,10 @@ func decodeEnvelopePayload[T any](env *HeadlessEnvelope) *T {
 
 // processEnvelope updates ControlState based on the envelope type and calls onEvent.
 func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
+	if env.Type == transferConfirmedEvent {
+		p.receiveTakeoverConfirmation(env)
+		return
+	}
 	if env.Type == "session_transfer_preparing" || env.Type == "session_transfer_status" || env.Type == "session_transfer_saved" || env.Type == "session_transfer_released" {
 		p.processTransferEnvelope(env)
 		return
@@ -204,6 +208,7 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 			SessionEpoch      *uint64       `json:"session_epoch"`
 			Workspace         string        `json:"workspace"`
 			TransferID        string        `json:"transfer_id"`
+			CheckpointID      string        `json:"checkpoint_id"`
 			BindingInstanceID string        `json:"binding_instance_id"`
 			State             string        `json:"state"`
 			PausedInputs      *PausedInputs `json:"paused_inputs,omitempty"`
@@ -241,7 +246,7 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 				readyDropped = true
 				break
 			}
-			if p.restoringTransferID != "" && (payload.RuntimeID == "" || payload.SessionEpoch == nil || inputs == nil || !inputs.Paused) {
+			if p.restoringTransferID != "" && (payload.CheckpointID == "" || payload.CheckpointID != p.expectedCheckpointID || payload.RuntimeID == "" || payload.SessionEpoch == nil || inputs == nil || !inputs.Paused) {
 				deferredLog = func(key string, _ ControlState) {
 					log.Warnf("drop ready_paused event: incomplete paused projection key=%s", key)
 				}

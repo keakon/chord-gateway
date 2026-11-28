@@ -25,14 +25,15 @@ The gateway does not use `chord headless --continue`. Instead, it stores a pinne
 
 - If a binding has a pinned session ID, the gateway starts Chord with `--resume <sid>`.
 - On Feishu, a failed pinned-session restore isolates accepted input for inspection and preserves its target; it does not retry in a fresh session. Check `/status` and the original session before explicitly using `/new` or `/resume`.
-- If no session ID is pinned, the gateway starts a fresh session.
+- If no session ID is pinned and no activated incoming transfer requires a specific session, the gateway starts a fresh session.
+- After an incoming transfer is activated, an automatic restart requires a pin that matches the transferred session. If the pin is missing, unreadable or points to another session, the gateway refuses to start a replacement and preserves the transfer record. Use `/resume <sid>` or `/new` only after confirming which session should remain bound.
 - `/new` starts fresh. A live binding retains its pin until Chord confirms the session switch.
 - `/resume <sid>` pins the specified session ID for the current binding.
 - An in-band session switch (`session_switched`) re-points the pin at the newly active session, so later spawns resume the session the runtime actually runs.
 
 Session pins are persisted in `<state_dir>/session-pins.json` unless `session_pins_file` is configured. A pin is keyed by workspace and route, so changing the platform account on an existing route keeps its session. Local `pairing reset` clears the platform's automatic pins along with the owner and bindings, so a reset route starts without the previous session.
 
-A pending or completed session transfer takes precedence over a pin. Ordinary messages cannot restart that binding or fall back to a fresh session. When takeover into this chat reaches `ready_paused` and its session pin is saved, the target binding opens for explicit continuation. A binding that transferred its session out remains blocked until an explicit `/new` or `/resume` succeeds, or until `/takeover <session-id>` supersedes an outgoing transfer that already finished (`released` or `saved`); failed attempts retain the guard.
+A pending or outgoing session transfer takes precedence over a pin. Ordinary messages cannot reclaim the session or fall back to a fresh one. An incoming binding opens after Chord confirms activation. A binding that transferred its session out remains blocked until an explicit `/new` or `/resume` succeeds, or until `/takeover <session-id>` supersedes an outgoing transfer that already finished (`released` or `saved`); failed attempts retain the guard.
 
 Before `/new` or `/resume` replaces an idle restored session, the gateway refreshes any previously nonempty input summary. Failed refreshes and unresolved input outcomes preserve the original session and pin. `/takeover` cannot bypass this protection when the old process has disconnected.
 
@@ -61,7 +62,7 @@ Telegram uses underscores for `/handoff_deny` and `/question_interact`, `/questi
 | `/todos` | Show the current todo list |
 | `/new` | Ask the current Chord process to start a new session; if no process is available, clear the current session pin and start a fresh Chord process |
 | `/resume <id>` | Resume and pin a specific session; if the session cannot be resumed, the pin is cleared and the user is notified |
-| `/takeover <id> [--timeout <duration>]` | Take over a running TUI session into this chat and leave it paused |
+| `/takeover <id> [--timeout <duration>]` | Take over a running TUI session into this chat and continue its running agents |
 | `/takeover status` | Query the current binding's transfer without starting a new request |
 | `/models [model_pool]` | Show the current model pool, or switch to a named pool |
 | `/queue` | List the inputs Chord has queued for this session, with the position numbers the commands below address |
@@ -83,7 +84,7 @@ Notes:
 - Unrecognized slash commands are forwarded to Chord as normal text, with one exception: Chord runs `/export`, `/tier`, `/rename`, `/yolo`, `/compact` and a bare `/skill` on its own side rather than treating them as chat input, and nothing they change is reported back over the headless protocol. The gateway refuses them instead of forwarding them, and replies that they are only available in the local TUI. `/yolo` matters most: forwarding it would let an IM caller turn permission confirmations off without anything visible happening in the chat. Manage these from the local Chord TUI. `/models`, `/role` and `/queue` are in Chord's own local-only set too, but the gateway answers them through protocol commands rather than forwarding them.
 - `/queue` reads the queue from Chord before acting, so item numbers refer to the listing just shown. Each operation carries that view's version. If an input or other visible state changes before the operation is applied, Chord rejects the stale operation and asks you to read the queue again. Some state changes, such as a storage block, do not advance the durable queue revision.
 - A `/queue` change that Chord never answers is reported as unconfirmed rather than failed, because it may still have been applied. Check with `/queue` before repeating it.
-- A queue restored with the session (takeover, `/resume`, or a restart) stays held until you send a message. `/queue` marks each held entry `(restored; send a message to run it)` and `/status` reports the hold, instead of listing them as ordinary pending input.
+- After a manual `/resume` or ordinary restart, restored inputs stay on hold until you send a message. `/queue` marks held entries `(restored; send a message to run it)` and `/status` reports the hold. A [confirmed takeover](#session-takeover) can resume work that was already running.
 - `/image <reference>` asks Chord for the saved original image; it does not run image generation again. If Chord can no longer read the artifact, the request fails and the image is not recreated.
 - `/summary` is not part of the documented gateway command set.
 
@@ -91,7 +92,7 @@ Notes:
 
 ## Session takeover
 
-Takeover moves a running session between TUI and gateway-managed headless on the same macOS or Linux host, under the same OS user and canonical workspace. It requires a Chord build with the takeover CLI and managed-headless flags. An older Chord can still serve ordinary chat bindings, but cannot perform takeover. Ordinary headless, ACP, another workspace, and Windows are outside this feature's scope. For an offline session, use `/resume <id>`.
+Takeover moves a running session between TUI and gateway-managed headless on the same macOS or Linux host, under the same OS user and canonical workspace. It requires Chord and the gateway to support the [takeover confirmation protocol](./compatibility.md#session-takeover-capability). Ordinary headless, ACP, another workspace, and Windows are outside this feature's scope. For an offline session, use `/resume <id>`.
 
 To move a TUI session into an IM chat whose current binding has no live Chord process:
 
@@ -108,15 +109,15 @@ chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s
 
 Chord provides the canonical workspace identity, so a linked worktree can transfer within its parent repository while retaining the saved execution directory. A rejected preflight leaves ordinary chat available. When preparation fails before the source freezes, a status query reopens routing only after confirming the same live source; uncertain outcomes keep the binding blocked.
 
-The source stops admitting new execution and waits for requests, tools, and background work that already started to finish and save their results. It does not cancel those operations or start the next model request. Accepted queued input, including attachments submitted through TUI, stays with the session. The gateway accepts text from IM; takeover does not add inbound image or file uploads. Generated-image forwarding to WeChat and Feishu remains available; WeCom and Discord media output is unsupported. A service or tool waiting for input can keep the transfer pending; status reports the blockers.
+The source stops sending new model requests. It saves replies already in flight, runs their valid tool calls, and saves tool results before releasing the session. Tools keep running until they finish or reach their own timeouts. Existing background work can also keep the transfer pending; check status for blockers. Accepted queued input, including attachments submitted through TUI, stays with the session. The gateway accepts text from IM; takeover does not add inbound image or file uploads. Generated-image forwarding to WeChat and Feishu remains available; WeCom and Discord media output is unsupported.
 
 Transfer notifications prioritize errors, timeouts, and recovery actions. They show the total blocker count and at most two short previews, with the omitted count when needed. For full details, use the [host status command](./operations.md#session-transfer-recovery).
 
 `--timeout` limits observation only. `0` returns the transfer ID and current state immediately; omitting it keeps observing. Expiry or disconnection leaves the source draining with its session lock. Query the existing transfer with `/takeover status`; `/status` also shows transfer status while the binding is blocked. A repeated start returns `transfer_busy`. There is no cancel-transfer command.
 
-The target resumes the same session in a paused state. Use `/status` to check the pause state and total queued-input count. It shows up to eight entries with their owner task, a short single-line preview, and attachment count, and reports how many additional entries remain. Full input content and attachments stay in the Chord session. Then explicitly send a continuation or a new normal message to begin model work. Taking over does not itself start a turn. During the transfer, ordinary messages, old card callbacks, and reminders cannot create a replacement process or send work into another binding instance.
+The target loads the same session and waits for takeover confirmation. Once confirmed, agents that were still running continue without a new message. Agents waiting for a decision or already stopped keep their state. Use `/status` to check the queued-input count; it shows up to eight entries with their owner task, a single-line preview, and attachment count. Full input content and attachments stay in the Chord session. During the transfer, ordinary messages, old card callbacks, and reminders cannot create a replacement process or send work into another binding instance.
 
-If saving fails, the source keeps its lock and execution stays frozen. If the session is saved but the target fails to load, there is no fresh-session fallback: query status and explicitly `/resume <id>` once the source has released the lock. `/new` starts a separate session when you want to abandon this chat binding. Transfer guards survive gateway restarts. When takeover into this chat reaches `ready_paused` and its session pin is saved, the target binding opens for explicit continuation. A binding that transferred its session out remains blocked until an explicit `/new` or `/resume` succeeds, or until `/takeover <session-id>` supersedes an outgoing transfer that already finished (`released` or `saved`); failed attempts retain the guard. See [operations.md](./operations.md#session-transfer-recovery) for terminal queries and save retries.
+If saving fails, the source keeps its lock and execution stays frozen. If the target fails to load or confirmation is missing, use `/takeover status` to check or retry the existing transfer. The gateway keeps the binding blocked across restarts and never substitutes a fresh session. See [operations.md](./operations.md#session-transfer-recovery) for save retries and manual recovery.
 
 ## Question interaction
 

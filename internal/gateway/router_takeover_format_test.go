@@ -73,7 +73,7 @@ func TestTransferStatusUnicodeBudget(t *testing.T) {
 			requireContains(t, text, want)
 		}
 		if state == "ready_paused" {
-			requireContains(t, text, "Send an explicit continuation")
+			requireContains(t, text, "waiting for takeover confirmation")
 		}
 		if state == "saved" {
 			requireContains(t, text, "Resume explicitly")
@@ -87,5 +87,5 @@ func TestPausedTargetStatusClearsSourceBlockers(t *testing.T) {
 	if strings.Contains(text, "Blockers:") || strings.Contains(text, "Old source work") {
 		t.Fatal("ready target retained source blockers")
 	}
-	requireContains(t, text, "Restored and paused")
+	requireContains(t, text, "waiting for takeover confirmation")
 }
