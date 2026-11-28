@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"runtime"
 	"sync"
 	"time"
@@ -50,21 +51,7 @@ func (s *routeChangeSettle) call() error {
 	return s.err
 }
 
-// keep raises the barrier on purpose without running the settle, for a transfer
-// that is genuinely still in flight. The next explicit status observes the
-// outcome; an abandoned change has no such observer, so it must settle instead.
-func (s *routeChangeSettle) keep() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.done = true
-	s.finish = nil
-}
-
-// transfer moves the settle to the next step instead of running it, so a
-// transfer that reached restoration keeps the barrier raised across the handoff.
+// transfer hands ownership of the route barrier to the next step.
 func (s *routeChangeSettle) transfer() *routeChangeSettle {
 	if s == nil {
 		return nil
@@ -80,34 +67,55 @@ func (s *routeChangeSettle) transfer() *routeChangeSettle {
 	return next
 }
 
-// dispatchIngressTakeover is called with the admission gate held. Unlike the
-// legacy observer, it returns evidence from this exact transfer operation.
-func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im.IncomingMessage, key string, cmd im.IMCommand, target *im.IngressControlTarget) DispatchResult {
+// dispatchIngressTakeover returns evidence from this exact transfer operation.
+// DispatchAccepted releases the gate before calling it.
+func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg im.IncomingMessage, key string, cmd im.IMCommand, target *im.IngressControlTarget, recordIDs ...string) (result DispatchResult) {
 	reject := func(reason string) DispatchResult { return DispatchResult{"rejected", reason} }
 	unknown := func(reason string) DispatchResult { return DispatchResult{"unknown", reason} }
 	m := r.mgr
 	if cmd.Invalid || m == nil || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 		return reject("invalid_takeover")
 	}
+	if msg.AdmissionTicket() == nil {
+		return reject("authorization_changed")
+	}
+	ticket := *msg.AdmissionTicket()
+	msg.SetAdmissionTicket(&ticket)
+	var lease *im.BindingLease
+	if ticket.Gate != nil {
+		lease, _, _ = ticket.Gate.Snapshot()
+	}
+	ctx, cancel := ingressTakeoverContext(parent, lease, m.shutdownSignal())
+	defer cancel()
+	releaseGate, err := r.lockIngressTakeover(ctx, ticket, lease)
+	if err != nil {
+		return reject("authorization_changed")
+	}
+	defer func() { releaseGate() }()
 	ws, err := r.getConfig().ResolveWorkspace(msg.IMType, msg.ChatID)
 	if err != nil || ws == nil {
 		return reject("chat_unbound")
 	}
 	p := m.GetProcessForKey(key)
-	if target != nil && target.RuntimeID != "" {
-		if p == nil {
-			return reject("control_target_expired")
-		}
-		identity := p.InputReceiptIdentity()
-		if identity.RuntimeID != target.RuntimeID || identity.SessionEpoch != target.SessionEpoch {
-			return reject("control_target_expired")
-		}
-	} else if p != nil && ingressTakeoverProcessActive(p) {
-		return reject("control_target_expired")
-	}
 	record, exists, err := m.transfers.Get(key)
 	if err != nil {
 		return reject("transfer_storage_unavailable")
+	}
+	// A status for the exact incoming transfer may finish a target that
+	// appeared after the request was captured, including during startup.
+	incomingStatus := cmd.Action == "status" && exists && record.Direction == "incoming" && target != nil && target.TransferID == record.Status.TransferID
+	if !incomingStatus {
+		if target != nil && target.RuntimeID != "" {
+			if p == nil {
+				return reject("control_target_expired")
+			}
+			identity := p.InputReceiptIdentity()
+			if identity.RuntimeID != target.RuntimeID || identity.SessionEpoch != target.SessionEpoch {
+				return reject("control_target_expired")
+			}
+		} else if p != nil && ingressTakeoverProcessActive(p) {
+			return reject("control_target_expired")
+		}
 	}
 	// A finished outgoing transfer already handed this session to another
 	// runtime. Taking it back is exactly what an explicit takeover asks for and
@@ -143,6 +151,9 @@ func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im
 		if exists && !supersede || p != nil && ingressTakeoverProcessActive(p) {
 			return reject("target_not_ready")
 		}
+		if target != nil && (exists && target.TransferID != record.Status.TransferID || !exists && target.TransferID != "") {
+			return reject("control_target_expired")
+		}
 		if supersede && p != nil {
 			// The previous process is gone, but it may still hold unresolved input
 			// evidence for this binding.
@@ -154,6 +165,8 @@ func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im
 			return reject("takeover_unsupported")
 		}
 		req := takeoverRequest{Action: transferStatePreflight, TransferID: "transfer-" + rand.Text(), SessionID: cmd.SessionID, TargetInstanceID: "binding-" + rand.Text(), Workspace: ws.Path, WorkDir: ws.Path, StateDir: config.Expand(m.Config().ChordStateDir)}
+		releaseGate()
+		releaseGate = func() {}
 		wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 		status, cliErr := m.runTransferCLI(wait, req)
 		cancel()
@@ -163,7 +176,12 @@ func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im
 		if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
 			return reject("takeover_preflight_identity_mismatch")
 		}
-		finish, e := r.beginIngressRouteChange(ctx, msg.AdmissionTicket().Identity)
+		unlock, e := r.lockIngressTakeover(ctx, ticket, lease)
+		if e != nil {
+			return reject("authorization_changed")
+		}
+		releaseGate = unlock
+		revision, finish, e := r.beginIngressRouteChangeWithRevision(ctx, ticket.Identity)
 		if e != nil {
 			return reject("undelivered_inputs")
 		}
@@ -171,10 +189,10 @@ func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im
 		// The barrier is raised from here on, and every later return must settle
 		// it: a route left in "changing" refuses every task for this chat with
 		// route_changing and never recovers on its own. A transfer that is still
-		// in flight keeps the barrier through keep/transfer instead.
+		// in flight can hand the barrier to its observer instead.
 		defer func() {
-			if settle.call() != nil {
-				log.Warnf("takeover left the route changing key=%s transfer=%s", key, record.Status.TransferID)
+			if settle.call() != nil && result.Reason != "route_change_incomplete" {
+				result = unknown("route_change_incomplete")
 			}
 		}()
 		// Capture and persist the exact source identity before the mutating request.
@@ -214,44 +232,108 @@ func (r *NotificationRouter) dispatchIngressTakeover(ctx context.Context, msg im
 		if err != nil {
 			return unknown("transfer_guard_commit_unknown")
 		}
+		if len(recordIDs) > 0 {
+			err = r.ingressStore.UpdateRecord(ctx, recordIDs[0], []im.IngressState{im.IngressReceived}, func(rec *IngressRecord) error {
+				rec.ControlTarget = &im.IngressControlTarget{TransferID: req.TransferID}
+				return nil
+			})
+			if err != nil {
+				return unknown("transfer_status_commit_unknown")
+			}
+		}
 		r.stopReminder(key)
-		return r.runIngressTakeoverStep(ctx, msg, key, ws, record, false, true, settle)
+		status, cliErr = r.queryIngressTakeover(ctx, ws.Path, record, "start")
+		if ctx.Err() != nil || !r.ingressTakeoverAuthorized(ticket, lease) {
+			return unknown("takeover_outcome_unknown")
+		}
+		if status.TransferID == "" || !sameTransferIdentity(record.Status, status) {
+			return unknown("takeover_receipt_identity_mismatch")
+		}
+		// A zero observation budget never waits for target startup. The
+		// confirmed release is durable for the next explicit status.
+		if cmd.Timeout != nil && *cmd.Timeout == 0 && status.State == "released" && cliErr == nil {
+			record.Status = status
+			if err := m.persistObservedTransfer(key, record, false); err != nil {
+				return unknown("transfer_status_commit_unknown")
+			}
+			r.enqueueIngressReply(msg, formatTransferStatus(status))
+			return DispatchResult{"submitted", "transfer_pending"}
+		}
+		if cmd.Timeout != nil && *cmd.Timeout > 0 && status.State == "released" {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, *cmd.Timeout)
+			defer stop()
+		}
+		result = r.applyIngressTakeoverStatus(ctx, msg, key, record, status, cliErr, false, settle, "")
+		if cmd.Timeout != nil && status.State == "released" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			status.WaitExpired = true
+			r.enqueueIngressReply(msg, formatTransferStatus(status))
+		}
+		if result.State != im.IngressCompleted || !ingressTakeoverPending(status.State) {
+			return result
+		}
+		if cmd.Timeout == nil || *cmd.Timeout > 0 {
+			record.Status = status
+			// Snapshot the budget; the observer outlives this dispatch.
+			var deadline time.Time
+			if cmd.Timeout != nil {
+				deadline = time.Now().Add(*cmd.Timeout)
+			}
+			next := settle.transfer()
+			observe := func() { r.observeIngressTakeover(parent, msg, lease, key, ws.Path, revision, record, deadline, next) }
+			if r.ingress != nil {
+				// Started by an active dispatch worker. Close cancels parent and
+				// waits for the observer to settle before closing its store.
+				r.ingress.wg.Go(observe)
+			} else {
+				go observe()
+			}
+		} else if settle.call() != nil {
+			return unknown("route_change_incomplete")
+		}
+		return DispatchResult{"submitted", "transfer_pending"}
 	}
 	// Status is a query unless it must finish a previously released restoration.
 	if record.Direction == "incoming" && (record.Status.State == "released" || record.Status.State == "restoring") {
+		r.resolveIngressTakeoverUnknown(ctx, msg, record.Status.TransferID)
 		finish, e := r.beginIngressRouteChange(ctx, msg.AdmissionTicket().Identity)
 		if e != nil {
+			r.enqueueIngressReply(msg, formatTransferStatus(record.Status))
 			return reject("undelivered_inputs")
 		}
 		return r.restoreIngressTakeover(ctx, msg, key, record, newRouteChangeSettle(finish))
 	}
-	return r.runIngressTakeoverStep(ctx, msg, key, ws, record, localPreparation, false, nil)
+	status, cliErr := r.queryIngressTakeover(ctx, ws.Path, record, "status")
+	if ctx.Err() != nil || !r.ingressTakeoverAuthorized(ticket, lease) {
+		return unknown("takeover_outcome_unknown")
+	}
+	if status.TransferID == "" || !sameTransferIdentity(record.Status, status) {
+		return unknown("takeover_receipt_identity_mismatch")
+	}
+	return r.applyIngressTakeoverStatus(ctx, msg, key, record, status, cliErr, localPreparation, nil, "")
 }
 
-func (r *NotificationRouter) runIngressTakeoverStep(ctx context.Context, msg im.IncomingMessage, key string, ws *config.Workspace, record sessionTransfer, localPreparation, start bool, settle *routeChangeSettle) (result DispatchResult) {
-	// An abandoned change must never leave the route in "changing": the chat
-	// would refuse every later task with route_changing and never recover.
-	defer func() {
-		if settle.call() != nil && result.Reason != "route_change_incomplete" {
-			result = DispatchResult{"unknown", "route_change_incomplete"}
-		}
-	}()
-	action := "status"
-	if start {
-		action = "start"
-	}
-	req := takeoverRequest{Action: action, TransferID: record.Status.TransferID, SessionID: record.Status.SessionID, TargetInstanceID: gatewayTargetInstance(record), Workspace: record.Status.Workspace, WorkDir: ws.Path, StateDir: config.Expand(r.mgr.Config().ChordStateDir)}
+func (r *NotificationRouter) queryIngressTakeover(ctx context.Context, workDir string, record sessionTransfer, action string) (TransferStatus, error) {
+	req := takeoverRequest{Action: action, TransferID: record.Status.TransferID, SessionID: record.Status.SessionID, TargetInstanceID: gatewayTargetInstance(record), Workspace: record.Status.Workspace, WorkDir: workDir, StateDir: config.Expand(r.mgr.Config().ChordStateDir)}
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	status, err := r.mgr.runTransferCLI(wait, req)
-	cancel()
-	if status.TransferID == "" || !sameTransferIdentity(record.Status, status) {
-		return DispatchResult{"unknown", "takeover_receipt_identity_mismatch"}
+	defer cancel()
+	return r.mgr.runTransferCLI(wait, req)
+}
+
+func (r *NotificationRouter) applyIngressTakeoverStatus(ctx context.Context, msg im.IncomingMessage, key string, record sessionTransfer, status TransferStatus, cliErr error, localPreparation bool, settle *routeChangeSettle, lastText string) DispatchResult {
+	if record.Direction == "incoming" && status.State == "released" && cliErr != nil {
+		return DispatchResult{"unknown", "takeover_outcome_unknown"}
 	}
 	record.Status = status
 	if e := r.mgr.persistObservedTransfer(key, record, localPreparation); e != nil {
 		return DispatchResult{"unknown", "transfer_status_commit_unknown"}
 	}
-	r.enqueueIngressReply(msg, formatTransferStatus(status))
+	if settle == nil && record.Direction == "incoming" && cliErr == nil && (ingressTakeoverPending(status.State) || status.State == "released") {
+		r.resolveIngressTakeoverUnknown(ctx, msg, status.TransferID)
+	}
+	if text := formatTransferStatus(status); text != lastText {
+		r.enqueueIngressReply(msg, text)
+	}
 	if status.State == transferStatePrepareFailed {
 		if record.Direction == "incoming" {
 			if e := r.mgr.transfers.update(key, nil, status.TransferID); e != nil {
@@ -265,11 +347,14 @@ func (r *NotificationRouter) runIngressTakeoverStep(ctx context.Context, msg im.
 		}
 		return DispatchResult{"rejected", "takeover_not_accepted"}
 	}
-	if err != nil {
+	if cliErr != nil || status.State == "save_failed" || status.State == "restore_failed" || status.State == "status_unknown" {
 		return DispatchResult{"unknown", "takeover_outcome_unknown"}
 	}
 	if record.Direction == "incoming" && status.State == "released" {
-		next := settle.transfer()
+		if settle != nil && r.ingressTakeoverHasPendingEvidence(msg.AdmissionTicket().Identity) {
+			return DispatchResult{"rejected", "undelivered_inputs"}
+		}
+		next := settle
 		if next == nil {
 			finish, e := r.beginIngressRouteChange(ctx, msg.AdmissionTicket().Identity)
 			if e != nil {
@@ -279,13 +364,238 @@ func (r *NotificationRouter) runIngressTakeoverStep(ctx context.Context, msg im.
 		}
 		return r.restoreIngressTakeover(ctx, msg, key, record, next)
 	}
-	// A nonterminal transfer keeps the route changing until an explicit status
-	// observes restoration, preventing input from entering the previous pin.
-	if start {
-		settle.keep()
-		return DispatchResult{"submitted", "transfer_pending"}
+	if record.Direction == "incoming" && !ingressTakeoverPending(status.State) {
+		return DispatchResult{"unknown", "takeover_outcome_unknown"}
 	}
 	return DispatchResult{"completed", ""}
+}
+
+func ingressTakeoverPending(state string) bool {
+	switch state {
+	case "waiting_source", "preparing", "draining", "saving", "saved", "occupied":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *NotificationRouter) ingressTakeoverHasPendingEvidence(id im.ChatIdentity) bool {
+	if r.ingress != nil {
+		r.ingress.mu.Lock()
+		blocked := r.ingress.routeBlockedLocked(id)
+		r.ingress.mu.Unlock()
+		if blocked {
+			return true
+		}
+	}
+	if r.ingressStore == nil {
+		return false
+	}
+	records := r.ingressStore.ListRoutePendingMetadata(id)
+	for _, record := range records {
+		if record.State == im.IngressUnknown || record.State == im.IngressDispatching ||
+			record.Kind == "task" && record.State == im.IngressReceived {
+			return true
+		}
+	}
+	return false
+}
+
+func ingressUnknownTakeover(rec IngressRecord, transferID string) bool {
+	return rec.Kind == "control" && rec.State == im.IngressUnknown && rec.ControlTarget != nil && rec.ControlTarget.TransferID == transferID &&
+		(rec.Reason == "takeover_receipt_identity_mismatch" || rec.Reason == "takeover_outcome_unknown" || rec.Reason == "target_restore_unconfirmed" || rec.Reason == "transfer_status_commit_unknown")
+}
+
+func (s *IngressService) canRecoverIngressTakeover(rec IngressRecord, transferID string, records []IngressRecord) bool {
+	s.mu.Lock()
+	blocked := s.routeBlockedLocked(rec.Identity())
+	s.mu.Unlock()
+	if blocked {
+		return false
+	}
+	matched := false
+	for _, other := range records {
+		if other.State == im.IngressUnknown {
+			if !ingressUnknownTakeover(other, transferID) || other.AuthorizationDigest != rec.AuthorizationDigest {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
+func (r *NotificationRouter) resolveIngressTakeoverUnknown(ctx context.Context, msg im.IncomingMessage, transferID string) {
+	if r.ingressStore == nil {
+		return
+	}
+	id := msg.AdmissionTicket().Identity
+	digest, _, _, err := r.ingressRouteIdentity(id)
+	if err != nil {
+		return
+	}
+	for _, rec := range r.ingressStore.ListRoutePendingMetadata(id) {
+		if !ingressUnknownTakeover(rec, transferID) || rec.AuthorizationDigest != digest {
+			continue
+		}
+		// A matching receipt proves the source accepted this transfer, not
+		// that restoration completed. Leave every other inbox record alone.
+		_ = r.ingressStore.UpdateRecord(ctx, rec.RecordID, []im.IngressState{im.IngressUnknown}, func(rec *IngressRecord) error {
+			rec.State, rec.Reason = im.IngressSubmitted, "transfer_confirmed"
+			return nil
+		})
+	}
+}
+
+func ingressTakeoverContext(parent context.Context, lease *im.BindingLease, shutdown <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	var leaseDone <-chan struct{}
+	if lease != nil {
+		leaseDone = lease.Context().Done()
+	}
+	go func() {
+		select {
+		case <-leaseDone:
+			cancel()
+		case <-shutdown:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func (r *NotificationRouter) ingressTakeoverAuthorized(ticket im.AdmissionTicket, lease *im.BindingLease) bool {
+	if r.mgr.shuttingDown.Load() {
+		return false
+	}
+	if ticket.Gate == nil {
+		return r.admission == nil
+	}
+	current, generation, phase := ticket.Gate.Snapshot()
+	return phase == "active" && current != nil && current == lease && lease.Context().Err() == nil &&
+		generation == ticket.BindingGeneration && r.admission != nil && r.admission.Valid(ticket)
+}
+
+func (r *NotificationRouter) lockIngressTakeover(ctx context.Context, ticket im.AdmissionTicket, lease *im.BindingLease) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unlock := func() {}
+	if ticket.Gate != nil {
+		if err := lockIngressMutex(ctx, &ticket.Gate.OpMu); err != nil {
+			return nil, err
+		}
+		unlock = ticket.Gate.OpMu.Unlock
+	}
+	if !r.ingressTakeoverAuthorized(ticket, lease) {
+		unlock()
+		return nil, im.ErrPairingDenied
+	}
+	return unlock, nil
+}
+
+// The observer never issues a mutating start. It owns the original route
+// revision, lease and durable transfer, none of which can be recaptured.
+func (r *NotificationRouter) observeIngressTakeover(parent context.Context, msg im.IncomingMessage, lease *im.BindingLease, key, workDir, revision string, record sessionTransfer, deadline time.Time, settle *routeChangeSettle) {
+	ticket := *msg.AdmissionTicket()
+	ctx, cancel := ingressTakeoverContext(parent, lease, r.mgr.shutdownSignal())
+	defer cancel()
+	wait := ctx
+	if !deadline.IsZero() {
+		var stop context.CancelFunc
+		wait, stop = context.WithDeadline(ctx, deadline)
+		defer stop()
+	}
+	current := func() bool {
+		if revision != "" {
+			route, err := r.ingressStore.GetRoute(ticket.Identity)
+			if err != nil || route.Revision != revision || route.Phase != "changing" {
+				return false
+			}
+		}
+		ws, err := r.getConfig().ResolveWorkspace(msg.IMType, msg.ChatID)
+		if err != nil || ws == nil || ws.Path != workDir || key != (processKey{workspaceID: ws.ID, imType: msg.IMType, chatID: msg.ChatID}).String() {
+			return false
+		}
+		latest, ok, err := r.mgr.transfers.Get(key)
+		return err == nil && ok && latest.Direction == "incoming" && ingressTakeoverPending(latest.Status.State) && sameTransferIdentity(record.Status, latest.Status)
+	}
+	defer func() {
+		if err := settle.call(); err != nil && !errors.Is(err, errIngressBlocked) {
+			log.Warnf("could not settle takeover route key=%s transfer=%s: %v", key, record.Status.TransferID, err)
+		}
+	}()
+	recovery := "\nUse " + r.ingressCommandHint(msg, "/takeover status") + " to check this transfer; do not resend start."
+	last := formatTransferStatus(record.Status)
+	check := func() bool {
+		unlock, err := r.lockIngressTakeover(wait, ticket, lease)
+		if err != nil {
+			return false
+		}
+		valid := current()
+		unlock()
+		if !valid {
+			return false
+		}
+		// Only the read-only CLI query runs outside the admission gate. A
+		// replacement can proceed while it is in flight.
+		status, cliErr := r.queryIngressTakeover(wait, workDir, record, "status")
+		unlock, err = r.lockIngressTakeover(wait, ticket, lease)
+		if err != nil {
+			return false
+		}
+		defer unlock()
+		if !current() {
+			return false
+		}
+		if status.TransferID == "" || !sameTransferIdentity(record.Status, status) {
+			r.enqueueIngressReply(msg, last+"\nTransfer outcome could not be confirmed."+recovery)
+			return false
+		}
+		// Recheck the route's current input evidence before restoration,
+		// including unknown controls recorded since the observer started.
+		result := r.applyIngressTakeoverStatus(wait, msg, key, record, status, cliErr, false, settle, last)
+		record.Status = status
+		last = formatTransferStatus(status)
+		switch {
+		case result.State == im.IngressUnknown && status.State == "released" && errors.Is(wait.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			status.WaitExpired = true
+			r.enqueueIngressReply(msg, formatTransferStatus(status))
+		case result.State == im.IngressUnknown && wait.Err() == nil:
+			r.enqueueIngressReply(msg, "Transfer outcome could not be confirmed."+recovery)
+		case result.Reason == "undelivered_inputs":
+			r.enqueueIngressReply(msg, "Undelivered inputs block restoration. Inspect the local inbox first."+recovery)
+		}
+		return result.State == im.IngressCompleted && ingressTakeoverPending(status.State)
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for wait.Err() == nil {
+		select {
+		case <-wait.Done():
+		case <-ticker.C:
+			if check() {
+				continue
+			}
+		}
+		break
+	}
+	if errors.Is(wait.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// Do not tell a replacement binding that its predecessor timed out.
+		cleanup, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		unlock, err := r.lockIngressTakeover(cleanup, ticket, lease)
+		if err == nil {
+			defer unlock()
+			if current() {
+				if settle.call() == nil {
+					record.Status.WaitExpired = true
+					r.enqueueIngressReply(msg, formatTransferStatus(record.Status))
+				}
+			}
+		}
+	}
 }
 
 func (r *NotificationRouter) restoreIngressTakeover(ctx context.Context, msg im.IncomingMessage, key string, record sessionTransfer, settle *routeChangeSettle) (result DispatchResult) {

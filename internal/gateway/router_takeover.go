@@ -221,6 +221,14 @@ func formatTransferStatus(status TransferStatus) string {
 	return b.String()
 }
 
+func formatTransferRecordStatus(record sessionTransfer) string {
+	text := formatTransferStatus(record.Status)
+	if record.Interrupted {
+		text += "\nTransfer interrupted by independent process termination. Binding remains blocked; verify the saved session before resuming."
+	}
+	return text
+}
+
 // A wait budget owns the observer only. Each CLI subprocess is short-lived;
 // ending observation never sends cancel/stop to the source or clears guards.
 func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key string, start bool, budget *time.Duration, operation *chatOperation) {
@@ -281,7 +289,7 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			wait = min(wait, *budget-time.Since(began))
 			if wait <= 0 {
 				record.Status.WaitExpired = true
-				r.sendTextForKey(key, chat, formatTransferStatus(record.Status))
+				r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
 				return false
 			}
 		}
@@ -336,15 +344,15 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 		if cliErr != nil {
 			if observe && budget != nil && time.Since(began) >= *budget {
 				record.Status.WaitExpired = true
-				r.sendTextForKey(key, chat, formatTransferStatus(record.Status))
+				r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
 				return false
 			}
-			r.sendTextForKey(key, chat, formatTransferStatus(record.Status)+"\n⚠️ Outcome unconfirmed or rejected. Use /takeover status; do not resend start.")
+			r.sendTextForKey(key, chat, formatTransferRecordStatus(record)+"\n⚠️ Outcome unconfirmed or rejected. Use /takeover status; do not resend start.")
 			return false
 		}
 		if observe && budget != nil && time.Since(began) >= *budget {
-			status.WaitExpired = true
-			r.sendTextForKey(key, chat, formatTransferStatus(status))
+			record.Status.WaitExpired = true
+			r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
 			return false
 		}
 		if record.Direction == "incoming" && status.State == "released" {
@@ -365,20 +373,17 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			r.sendTextForKey(key, chat, formatPausedTargetStatus(status, target.State()))
 			return false
 		}
-		text := formatTransferStatus(status)
-		if record.Interrupted {
-			text += "\nTransfer interrupted by independent process termination. Binding remains blocked; verify the saved session before resuming."
-		}
+		text := formatTransferRecordStatus(record)
 		if text != last {
 			r.sendTextForKey(key, chat, text)
 			last = text
 		}
-		if !observe || status.State == "save_failed" || status.State == "restore_failed" || status.State == "released" {
+		if !observe || status.State == "save_failed" || status.State == "restore_failed" || status.State == "released" || status.State == "status_unknown" {
 			return false
 		}
 		if budget != nil && time.Since(began) >= *budget {
-			status.WaitExpired = true
-			r.sendTextForKey(key, chat, formatTransferStatus(status))
+			record.Status.WaitExpired = true
+			r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
 			return false
 		}
 		return true

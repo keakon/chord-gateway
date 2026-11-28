@@ -341,7 +341,7 @@ func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.Incomi
 	}
 	if cmd.Type == "takeover" {
 		unlockOp()
-		result := r.dispatchIngressTakeover(ctx, msg, key, cmd, target)
+		result := r.dispatchIngressTakeover(ctx, msg, key, cmd, target, recordIDs...)
 		relockOp()
 		return result
 	}

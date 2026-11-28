@@ -84,6 +84,7 @@ func (p *ChordProcess) handleExit() {
 	if p.readySignal != nil {
 		p.readyOnce.Do(func() { close(p.readySignal) })
 	}
+	wasBusy := p.state.Busy
 	p.state.PendingLocalShells = 0
 	p.state.LocalShellStartedAt = time.Time{}
 	p.state.setAgentBusy(false)
@@ -105,20 +106,18 @@ func (p *ChordProcess) handleExit() {
 	if cmd != nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
 	}
-	crashed := !p.stoppedByGateway
-	autoRestart := p.autoRestart && crashed
+	p.mu.Unlock()
+	exitCode := p.waitAndRecordExit(cmd)
+	guarded := p.recordTransferExit(exitCode)
+
+	p.mu.RLock()
+	crashed := !p.stoppedByGateway && exitCode != sessionTransferExitCode
+	autoRestart := crashed && p.autoRestart && !guarded
 	key := p.key
 	state := p.state
+	state.Busy = wasBusy && crashed
 	stderrBuf := p.stderr
-	p.mu.Unlock()
-
-	// Serialize Cmd.Wait calls. TerminateGroup may call Wait concurrently.
-	// Waiting here guarantees the process exit is recorded before checking it.
-	exitCode := p.waitAndRecordExit(cmd)
-	if p.recordTransferExit(exitCode) {
-		autoRestart = false
-		crashed = exitCode != sessionTransferExitCode
-	}
+	p.mu.RUnlock()
 
 	// Read the stderr tail only after Wait completed: the copier may still be
 	// draining before that, and the final bytes usually carry the crash

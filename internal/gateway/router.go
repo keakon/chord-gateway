@@ -549,6 +549,9 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 	}
 
 	if eventType == "session_switched" || eventType == "exit" {
+		if eventType == "exit" {
+			r.stopReminder(key)
+		}
 		r.mu.Lock()
 		delete(r.shownQuestions, key)
 		if eventType == "session_switched" {

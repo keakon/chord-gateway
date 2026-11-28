@@ -455,6 +455,9 @@ func (s *IngressService) dispatchRoute(id im.ChatIdentity) {
 			query := cmd.Type == "status" || cmd.Type == "todos" || cmd.Type == "sessions" ||
 				(cmd.Type == "role" && strings.TrimSpace(cmd.Content) == "") ||
 				(!control.message.ForceText && strings.TrimSpace(control.message.Text) == "/help" && control.message.InternalAction == nil)
+			if unknown && cmd.Type == "takeover" && cmd.Action == "status" && control.target != nil && control.target.TransferID != "" {
+				query = s.canRecoverIngressTakeover(rec, control.target.TransferID, records)
+			}
 			if unknown && !query && cmd.Type != "cancel" && cmd.Type != "bind" && !s.canRetryIngressQuestion(control, records) {
 				s.finish(rec, "rejected", "route_outcome_unknown")
 				s.router.enqueueIngressDispatchDiagnostic(control.message, DispatchResult{"rejected", "route_outcome_unknown"})

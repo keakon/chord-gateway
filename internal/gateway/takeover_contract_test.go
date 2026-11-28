@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/keakon/chord-gateway/config"
+	"github.com/keakon/chord-gateway/internal/im"
 )
 
 func newTakeoverContractManager(t *testing.T, binary, workspace string) (*ChordManager, string) {
@@ -29,7 +30,12 @@ func newTakeoverContractManager(t *testing.T, binary, workspace string) (*ChordM
 	configHome, stateDir := filepath.Join(root, "config"), filepath.Join(root, "state")
 	mustWriteChordTestConfig(t, configHome)
 	overrideLoginShellEnv(t, configHome, stateDir)
-	m := NewChordManager(&config.Config{ChordPath: binary, ChordStateDir: stateDir, Workspaces: []config.Workspace{{ID: "sample", Path: workspace}}}, testPaths(t))
+	m := NewChordManager(&config.Config{
+		ChordPath:     binary,
+		ChordStateDir: stateDir,
+		IMs:           []config.IMAdapterConfig{{Wechat: &config.WechatConfig{Owner: &config.OwnerIdentity{AccountID: "bot", UserID: "owner"}, ChatBindings: map[string]string{"chat-sample": "sample"}}}},
+		Workspaces:    []config.Workspace{{ID: "sample", Path: workspace}},
+	}, testPaths(t))
 	key := processKey{workspaceID: "sample", imType: "wechat", chatID: "chat-sample"}.String()
 	t.Cleanup(func() { m.StopAll(2 * time.Second) })
 	return m, key
@@ -182,6 +188,23 @@ func TestChordTakeoverContract_TUISourceRestoresPausedIntoGateway(t *testing.T) 
 	if err != nil || !slices.Contains(strings.Fields(string(listed)), "TestTakeoverProcessRoundTrip") {
 		t.Fatalf("Chord source fixture is missing TestTakeoverProcessRoundTrip; use the same takeover-capable Chord revision for the CLI and helper: error=%v output=%s", err, listed)
 	}
+	for _, tc := range []struct {
+		name    string
+		observe bool
+		crash   bool
+	}{
+		{name: "explicit status"},
+		{name: "IM observation", observe: true},
+		{name: "IM interrupted source", observe: true, crash: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkIncomingTakeoverContract(t, binary, helper, tc.observe, tc.crash)
+		})
+	}
+}
+
+func checkIncomingTakeoverContract(t *testing.T, binary, helper string, observe, crash bool) {
+	t.Helper()
 	workspace, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -245,18 +268,60 @@ func TestChordTakeoverContract_TUISourceRestoresPausedIntoGateway(t *testing.T) 
 	}, "source accepted draft", output.String)
 	router := NewNotificationRouter(m)
 	t.Cleanup(router.Close)
-	adapter := &stubIMAdapter{typ: "wechat"}
+	adapter := &pairingTestAdapter{}
 	router.SetAdapter(adapter)
-	router.prepareIncomingTakeover(&m.Config().Workspaces[0], "chat-sample", key, parseTakeoverCommand("sample-session --timeout 0"), testChatOperation(t, router.mgr, key))
+	messages := func() string {
+		adapter.mu.Lock()
+		defer adapter.mu.Unlock()
+		return strings.Join(adapter.messages, "\n")
+	}
+	id := im.ChatIdentity{Platform: "wechat", AccountID: "bot", ChatID: "chat-sample"}
+	if observe {
+		cfgStore := &ConfigStore{}
+		cfgStore.snapshot.Store(m.Config())
+		pairing := NewPairingService(cfgStore, true, nil)
+		if err := pairing.PlatformReady(id.Platform, id.AccountID); err != nil {
+			t.Fatal(err)
+		}
+		router.admission = NewAdmission(pairing)
+		m.admission = router.admission
+		t.Cleanup(router.admission.Close)
+		service := NewIngressService(testIngressStore(t), router)
+		if err := service.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(service.Close)
+		msg := im.IncomingMessage{IMType: id.Platform, AccountID: id.AccountID, ChatKind: "private", ChatID: id.ChatID, SenderID: "owner", MessageID: "takeover", Text: "/takeover sample-session"}
+		if got := service.Accept(ctx, im.IngressEnvelope{Message: msg}); got.Disposition != im.ReceiveAccepted {
+			t.Fatalf("takeover was not accepted: %+v", got)
+		}
+	} else {
+		router.prepareIncomingTakeover(&m.Config().Workspaces[0], id.ChatID, key, parseTakeoverCommand("sample-session --timeout 0"), testChatOperation(t, router.mgr, key))
+	}
 	waitForCondition(t, 20*time.Second, func() bool {
 		record, ok, err := m.transfers.Get(key)
 		return err == nil && ok && record.Status.State == "draining"
 	}, "accepted source transfer", func() string {
 		record, ok, err := m.transfers.Get(key)
-		return fmt.Sprintf("record=%#v present=%v error=%v message=%s", record, ok, err, adapter.lastMessage().text)
+		return fmt.Sprintf("record=%#v present=%v error=%v messages=%s", record, ok, err, messages())
 	})
 	if m.GetProcessForKey(key) != nil {
-		t.Fatal("zero observer budget spawned target before source release")
+		t.Fatal("target spawned before source release")
+	}
+	if crash {
+		if err := source.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		waitForCondition(t, 15*time.Second, func() bool {
+			record, ok, err := m.transfers.Get(key)
+			route, routeErr := router.ingressStore.GetRoute(id)
+			return ok && err == nil && record.Status.State == "status_unknown" && routeErr == nil && route.Phase == "active" && strings.Contains(messages(), "State: status_unknown")
+		}, "source exit notification", messages)
+		if !m.transferBlocked(key) || m.GetProcessForKey(key) != nil {
+			t.Fatal("an unconfirmed handoff must not start the target or clear the transfer guard")
+		}
+		provider.assertRequests(t, 0)
+		return
 	}
 	if err = os.WriteFile(filepath.Join(workspace, "release-request"), []byte("ready"), 0o600); err != nil {
 		t.Fatal(err)
@@ -266,11 +331,21 @@ func TestChordTakeoverContract_TUISourceRestoresPausedIntoGateway(t *testing.T) 
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != sessionTransferExitCode {
 		t.Fatalf("source exit=%v output=%s", err, output.String())
 	}
-	// Resume from the durable checkpoint after the source endpoint has gone.
-	router.observeTakeover(&m.Config().Workspaces[0], "chat-sample", key, false, nil, testChatOperation(t, router.mgr, key))
+	if observe {
+		waitForCondition(t, 15*time.Second, func() bool {
+			route, err := router.ingressStore.GetRoute(id)
+			return err == nil && route.Phase == "active" && route.SessionID == "sample-session" && !m.transferBlocked(key) && strings.Contains(messages(), "State: ready_paused")
+		}, "automatic target restoration and chat notification", func() string {
+			record, _, _ := m.transfers.Get(key)
+			route, _ := router.ingressStore.GetRoute(id)
+			return fmt.Sprintf("transfer=%s route=%+v messages=%s", record.Status.State, route, messages())
+		})
+	} else {
+		router.observeTakeover(&m.Config().Workspaces[0], id.ChatID, key, false, nil, testChatOperation(t, router.mgr, key))
+	}
 	p := m.GetProcessForKey(key)
 	if p == nil || m.transferBlocked(key) {
-		t.Fatalf("restored binding not ready: %s", adapter.lastMessage().text)
+		t.Fatalf("restored binding not ready: %s", messages())
 	}
 	state := p.State()
 	if state.PausedInputs == nil || !state.PausedInputs.Paused || state.PausedInputs.PendingInputCount != 1 || len(state.PausedInputs.Inputs) != 1 || state.PausedInputs.Inputs[0].AttachmentCount != 1 {

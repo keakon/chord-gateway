@@ -714,6 +714,9 @@ func (r *NotificationRouter) formatTransportErrorNotification(state ControlState
 }
 
 func (r *NotificationRouter) formatExitNotification(state ControlState) string {
+	if state.Transfer != nil && state.Transfer.State == "status_unknown" {
+		return formatTransferStatus(*state.Transfer)
+	}
 	if state.Busy {
 		return "🔌 Chord process exited unexpectedly."
 	}

@@ -183,6 +183,10 @@ func (p *ChordProcess) recordTransferExit(code int) bool {
 	}
 	p.mu.Lock()
 	guarded := p.inputBlockedLocked() || code == sessionTransferExitCode
+	if !guarded {
+		p.mu.Unlock()
+		return false
+	}
 	var status TransferStatus
 	if p.transfer != nil {
 		status = *p.transfer
@@ -194,24 +198,49 @@ func (p *ChordProcess) recordTransferExit(code int) bool {
 		if session == "" {
 			session = "unknown"
 		}
-		status = TransferStatus{TransferID: "exit-" + p.bindingInstanceID, SessionID: session, Workspace: p.workspacePath, State: "status_unknown"}
+		status = TransferStatus{TransferID: "exit-" + p.bindingInstanceID, SessionID: session, Workspace: p.workspacePath}
 	}
 	p.mu.Unlock()
-	if !guarded {
-		return false
+	if p.mgr == nil || p.mgr.transfers == nil {
+		return true
 	}
-	if p.mgr != nil && p.mgr.transfers != nil {
-		_, exists, err := p.mgr.transfers.Get(p.key)
-		if err == nil && !exists && status.SessionID != "" {
-			if err = p.mgr.transfers.update(p.key, &sessionTransfer{Status: status, Direction: "outgoing", BindingInstanceID: p.bindingInstanceID}, ""); err != nil {
-				p.mgr.transfers.failClosed(err)
-				p.reportTransportError(fmt.Errorf("persist transfer exit guard: %w", err), false)
-				if p.mgr.pins != nil {
-					_ = p.mgr.pins.ClearIf(p.sessionPinKey(), status.SessionID)
-				}
-			}
+	record, exists, err := p.mgr.transfers.Get(p.key)
+	if err != nil {
+		return true
+	}
+	expected := ""
+	if exists {
+		if record.Direction != "outgoing" || record.BindingInstanceID != p.bindingInstanceID || !sameTransferIdentity(record.Status, status) {
+			return true
+		}
+		status = record.Status
+		expected = status.TransferID
+	} else {
+		record = sessionTransfer{Direction: "outgoing", BindingInstanceID: p.bindingInstanceID}
+	}
+	switch status.State {
+	case "", "preparing", "draining", "saving":
+		status.State, status.ErrorCode = "status_unknown", "status_unknown"
+		status.Message = "Source exited before a saved checkpoint was confirmed. Check the session before resuming or resending input."
+		status.RecoverableAction = "manual-recovery"
+		status.Blockers, status.BlockerCount = nil, 0
+		record.Interrupted = true
+	default:
+		if exists {
+			return true
 		}
 	}
+	record.Status = status
+	if err = p.mgr.transfers.update(p.key, &record, expected); err != nil {
+		p.mgr.transfers.failClosed(err)
+		p.reportTransportError(fmt.Errorf("persist transfer exit guard: %w", err), false)
+		if p.mgr.pins != nil {
+			_ = p.mgr.pins.ClearIf(p.sessionPinKey(), status.SessionID)
+		}
+	}
+	p.mu.Lock()
+	p.transfer, p.state.Transfer = &status, &status
+	p.mu.Unlock()
 	return true
 }
 

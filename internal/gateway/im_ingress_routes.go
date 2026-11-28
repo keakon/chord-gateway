@@ -41,24 +41,33 @@ func (r *NotificationRouter) ingressRouteIdentity(id im.ChatIdentity) (digest, w
 // Failed changes retain the new revision; a changing route refuses new tasks
 // until it settles.
 func (r *NotificationRouter) beginIngressRouteChange(ctx context.Context, id im.ChatIdentity) (func() error, error) {
+	_, finish, err := r.beginIngressRouteChangeWithRevision(ctx, id)
+	return finish, err
+}
+
+func (r *NotificationRouter) beginIngressRouteChangeWithRevision(ctx context.Context, id im.ChatIdentity) (string, func() error, error) {
 	if r.ingressStore == nil {
-		return func() error { return nil }, nil
+		return "", func() error { return nil }, nil
 	}
 	route, err := r.ingressStore.GetRoute(id)
 	if errors.Is(err, errIngressMissing) {
-		return func() error { return nil }, nil
+		return "", func() error { return nil }, nil
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if route.Revision == "" {
-		return func() error { return nil }, nil
+		return "", func() error { return nil }, nil
 	}
 	route, err = r.ingressStore.BeginRouteChange(ctx, id)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return func() error {
+	return route.Revision, func() error {
+		// Cleanup owns its own budget: the operation may have timed out or
+		// lost its lease while it owned this revision.
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
 		digest, workspace, session, err := r.ingressRouteIdentity(id)
 		if err != nil {
 			imCfg := r.getConfig().IMConfigByType(id.Platform)
@@ -68,7 +77,7 @@ func (r *NotificationRouter) beginIngressRouteChange(ctx context.Context, id im.
 			// A failed first bind still has an authoritative unbound target.
 			// Settle that target with the new revision so pairing can be retried.
 		}
-		return r.ingressStore.FinishRouteChange(ctx, id, route.Revision, digest, workspace, session)
+		return r.ingressStore.FinishRouteChange(finishCtx, id, route.Revision, digest, workspace, session)
 	}, nil
 }
 

@@ -167,6 +167,73 @@ func TestTransferExitCodeWithoutEventsPreventsRestart(t *testing.T) {
 	}
 }
 
+func TestManagedProcessExitNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		busy    bool
+		stopped bool
+		notify  bool
+	}{
+		{name: "busy process", busy: true, notify: true},
+		{name: "idle process"},
+		{name: "gateway stop", busy: true, stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, p, _ := newTakeoverTestProcess(t)
+			router := NewNotificationRouter(m)
+			t.Cleanup(router.Close)
+			adapter := &stubIMAdapter{typ: "wechat"}
+			router.SetAdapter(adapter)
+			p.state.setAgentBusy(tc.busy)
+			p.stoppedByGateway = tc.stopped
+			p.autoRestart = false
+			p.onEvent = router.HandleChordEvent
+			p.handleExit()
+			router.outbound.close()
+			if got := adapter.lastMessage().text; strings.Contains(got, "exited unexpectedly") != tc.notify {
+				t.Fatalf("exit notice=%q, want interruption=%v", got, tc.notify)
+			}
+			if p.State().Busy || m.transferBlocked(p.key) {
+				t.Fatal("ordinary exit retained busy state or created a transfer")
+			}
+		})
+	}
+}
+
+func TestSourceExitPreservesConfirmedTransfer(t *testing.T) {
+	for _, before := range []string{"preparing", "draining", "saving", "save_failed", "saved", "released"} {
+		t.Run(before, func(t *testing.T) {
+			m, p, _ := newTakeoverTestProcess(t)
+			record := takeoverTestRecord(before)
+			if err := m.transfers.update(p.key, &record, ""); err != nil {
+				t.Fatal(err)
+			}
+			p.transfer, p.state.Transfer = &record.Status, &record.Status
+			var message string
+			p.onEvent = func(_ string, event string, s ControlState) {
+				if event == "exit" {
+					message = (&NotificationRouter{}).formatExitNotification(s)
+				}
+			}
+			p.handleExit()
+			if err := m.transfers.Load(); err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err := m.transfers.Get(p.key)
+			want := before
+			if before == "preparing" || before == "draining" || before == "saving" {
+				want = "status_unknown"
+			}
+			if !ok || err != nil || got.Status.State != want || !sameTransferIdentity(got.Status, record.Status) || got.Interrupted != (want == "status_unknown") {
+				t.Fatalf("exit guard=%+v err=%v; want %s", got, err, want)
+			}
+			if strings.Contains(message, "State: status_unknown") != (want == "status_unknown") {
+				t.Fatalf("unexpected notification for %s: %q", before, message)
+			}
+		})
+	}
+}
+
 func takeoverRestoreBinary(t *testing.T, eventType, session, transfer, binding, workspace string) (string, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
