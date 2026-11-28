@@ -34,6 +34,169 @@ func TestTailBufferKeepsOnlyTail(t *testing.T) {
 	}
 }
 
+func TestWorkflowProgressOrdersSnapshotsAndSwitches(t *testing.T) {
+	var pushes int
+	p := &ChordProcess{state: ControlState{SessionID: "first"}, onEvent: func(_ string, kind string, s ControlState) {
+		if kind == workflowRunChangedEvent {
+			pushes++
+			if got := s.WorkflowRuns["run"].Status; got != "succeeded" {
+				t.Fatalf("pushed status = %q", got)
+			}
+		}
+	}}
+	send := func(kind string, seq uint64, data string) {
+		p.processEnvelope(&HeadlessEnvelope{Type: kind, Seq: seq, Payload: json.RawMessage(data)})
+	}
+	const snapshot = `{"session_id":"first","workflow_runs":[{"run_id":"run","status":"running","total":1}]}`
+	send("status_response", 2, snapshot)
+	send(workflowRunChangedEvent, 3, `{"session_id":"first","progress":{"run_id":"run","name":"review","status":"succeeded","done":1,"total":1}}`)
+	send("status_response", 2, snapshot)
+	if pushes != 1 || !strings.Contains(formatBindingStatus(nil, "", "", p.State()), "review (run): succeeded, 1/1") {
+		t.Fatalf("pushes = %d, runs = %v", pushes, p.State().WorkflowRuns)
+	}
+	send("session_switched", 4, `{"session_id":"second","session_epoch":2}`)
+	send(workflowRunChangedEvent, 5, `{"session_id":"first","progress":{"run_id":"run","status":"running"}}`)
+	if pushes != 1 || len(p.State().WorkflowRuns) != 0 {
+		t.Fatal("old session progress leaked into current state")
+	}
+}
+
+func TestWorkflowProgressSnapshotsAreIndependent(t *testing.T) {
+	p := &ChordProcess{state: ControlState{SessionID: "session"}}
+	change := func(s ControlState) {
+		t.Helper()
+		run, ok := s.WorkflowRuns["run"]
+		if !ok || run.Nodes[0].ID != "b" || run.Nodes[0].DependsOn[0] != "a" || run.Nodes[0].WaitingFor[0] != "a" {
+			t.Fatalf("changed workflow snapshot: %+v", s.WorkflowRuns)
+		}
+		run.Nodes[0].ID = "changed"
+		run.Nodes[0].DependsOn[0] = "changed"
+		run.Nodes[0].WaitingFor[0] = "changed"
+		delete(s.WorkflowRuns, "run")
+	}
+	p.onEvent = func(_ string, _ string, s ControlState) { change(s) }
+	p.processEnvelope(&HeadlessEnvelope{Type: workflowRunChangedEvent, Payload: json.RawMessage(`{"session_id":"session","progress":{"run_id":"run","nodes":[{"id":"b","depends_on":["a"],"waiting_for":["a"]}]}}`)})
+	change(p.State())
+	change(p.State())
+}
+
+type signalStatusWriteCloser struct {
+	captureWriteCloser
+	writes chan struct{}
+}
+
+func (w *signalStatusWriteCloser) Write(data []byte) (int, error) {
+	n, err := w.captureWriteCloser.Write(data)
+	if err == nil {
+		w.writes <- struct{}{}
+	}
+	return n, err
+}
+
+func TestWaitStatusOwnsSnapshotsAcrossConcurrentWaiters(t *testing.T) {
+	writer := &signalStatusWriteCloser{writes: make(chan struct{}, 2)}
+	p := &ChordProcess{
+		stdin: writer,
+		state: ControlState{
+			SessionID:  "session",
+			InputQueue: &InputQueue{Inputs: []InputQueueItem{{InputID: "queued-1"}}},
+		},
+	}
+
+	type waitResult struct {
+		state ControlState
+		err   error
+	}
+	results := make(chan waitResult, 2)
+	for range 2 {
+		go func() {
+			state, err := p.WaitStatus(t.Context())
+			results <- waitResult{state: state, err: err}
+		}()
+	}
+
+	for range 2 {
+		select {
+		case <-writer.writes:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for both status requests to write")
+		}
+	}
+
+	p.processEnvelope(&HeadlessEnvelope{
+		Type: "status_response",
+		Payload: json.RawMessage(`{
+			"session_id":"session",
+			"workflow_runs":[{"run_id":"run","name":"deploy","status":"running","done":1,"total":2,"nodes":[{"id":"build","status":"succeeded","depends_on":["lint"],"waiting_for":["lint"]}]}],
+			"mcp":{
+				"schema_version":1,
+				"binding_id":"b1",
+				"version":1,
+				"servers":[{
+					"ref":{"workspace_id":"ws","owner":"user","server_name":"srv"},
+					"desired_enabled":true,
+					"auth":"ready",
+					"connection":"connected",
+					"catalog":"ready",
+					"operations":[{"operation_id":"op-1","kind":"connect","state":"running","started_at":"2026-01-01T00:00:00Z"}],
+					"scope_requirements":[{"scopes":["repo:read"],"error_class":"missing_scope"}]
+				}]
+			}
+		}`),
+	})
+
+	assertUnmodified := func(label string, s ControlState) {
+		t.Helper()
+		run, ok := s.WorkflowRuns["run"]
+		if !ok || run.Nodes[0].ID != "build" || run.Nodes[0].DependsOn[0] != "lint" || run.Nodes[0].WaitingFor[0] != "lint" {
+			t.Fatalf("%s workflow snapshot mutated: %+v", label, s.WorkflowRuns)
+		}
+		if s.MCP == nil || len(s.MCP.Servers) != 1 ||
+			s.MCP.Servers[0].Ref.ServerName != "srv" ||
+			s.MCP.Servers[0].Operations[0].OperationID != "op-1" ||
+			s.MCP.Servers[0].ScopeRequirements[0].Scopes[0] != "repo:read" {
+			t.Fatalf("%s MCP snapshot mutated: %+v", label, s.MCP)
+		}
+		if s.InputQueue == nil || len(s.InputQueue.Inputs) != 1 || s.InputQueue.Inputs[0].InputID != "queued-1" {
+			t.Fatalf("%s input queue snapshot mutated: %+v", label, s.InputQueue)
+		}
+	}
+	mutateAll := func(s *ControlState) {
+		run := s.WorkflowRuns["run"]
+		run.Nodes[0].ID = "changed"
+		run.Nodes[0].DependsOn[0] = "changed"
+		run.Nodes[0].WaitingFor[0] = "changed"
+		delete(s.WorkflowRuns, "run")
+
+		s.MCP.Servers[0].Ref.ServerName = "changed"
+		s.MCP.Servers[0].Operations[0].OperationID = "changed"
+		s.MCP.Servers[0].ScopeRequirements[0].Scopes[0] = "changed"
+		s.MCP.Servers = nil
+
+		s.InputQueue.Inputs[0].InputID = "changed"
+		s.InputQueue.Inputs = nil
+	}
+
+	var first, second ControlState
+	for i, dst := range []*ControlState{&first, &second} {
+		select {
+		case res := <-results:
+			if res.err != nil {
+				t.Fatalf("waiter %d WaitStatus: %v", i, res.err)
+			}
+			*dst = res.state
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for waiter %d response", i)
+		}
+	}
+
+	assertUnmodified("first waiter", first)
+	mutateAll(&first)
+	assertUnmodified("second waiter after mutating first", second)
+	mutateAll(&second)
+	assertUnmodified("cached process state after mutating both waiters", p.State())
+}
+
 func TestTruncateStderrTail(t *testing.T) {
 	if got := truncateStderrTail("abcdef", 3); got != "def" {
 		t.Fatalf("truncateStderrTail = %q, want def", got)

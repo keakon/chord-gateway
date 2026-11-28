@@ -875,7 +875,7 @@ func containsEmoji(s, emoji string) bool {
 
 func TestConfiguredHeadlessSubscribeEvents(t *testing.T) {
 	got := configuredHeadlessSubscribeEvents(&config.Config{})
-	wantCore := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed"}
+	wantCore := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed", workflowRunChangedEvent}
 	if strings.Join(got, ",") != strings.Join(wantCore, ",") {
 		t.Fatalf("default subscribe events = %v, want %v", got, wantCore)
 	}
@@ -887,7 +887,7 @@ func TestConfiguredHeadlessSubscribeEvents(t *testing.T) {
 		Toast:        true,
 		Todos:        true,
 	}})
-	wantAll := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed", "agent_started", "agent_notify", "info", "toast", "todos"}
+	wantAll := append(wantCore, "agent_started", "agent_notify", "info", "toast", "todos")
 	if strings.Join(got, ",") != strings.Join(wantAll, ",") {
 		t.Fatalf("configured subscribe events = %v, want %v", got, wantAll)
 	}
@@ -903,7 +903,7 @@ func TestConfiguredHeadlessSubscribeEventsContextNoticeIsOptIn(t *testing.T) {
 	}
 
 	got = configuredHeadlessSubscribeEvents(&config.Config{EventVisibility: config.EventVisibility{ContextNotice: true}})
-	want := append([]string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed"}, "context_notice")
+	want := append(configuredHeadlessSubscribeEvents(&config.Config{}), "context_notice")
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("context_notice-only subscribe events = %v, want %v", got, want)
 	}
@@ -1048,6 +1048,7 @@ func TestFormatNotification_StateEventsDoNotDuplicate(t *testing.T) {
 
 func TestFormatBindingStatus(t *testing.T) {
 	ws := &config.Workspace{ID: "project-a", Path: "/tmp/project-a"}
+	longName := strings.Repeat("w", 80)
 	msg := formatBindingStatus(ws, "feishu", "oc_chat_a", ControlState{
 		Busy:           true,
 		SessionID:      "sess-1",
@@ -1060,11 +1061,29 @@ func TestFormatBindingStatus(t *testing.T) {
 			{ID: "1", Content: "A", Status: "completed"},
 			{ID: "2", Content: "B", Status: "pending"},
 		},
+		WorkflowRuns: map[string]WorkflowRunProgress{
+			"run-1": {RunID: "run-1", Name: "line1\r\nline2\rline3\nline4", Status: "running", Done: 1, Total: 3},
+			"run-2": {RunID: "run-2", Name: longName, Status: "succeeded", Done: 2, Total: 2},
+		},
 	})
-	for _, want := range []string{"project-a", "oc_chat_a", "sess-1", "planning", "completed", "Pending confirm", "Pending question", "1/2 completed"} {
+	for _, want := range []string{
+		"project-a",
+		"oc_chat_a",
+		"sess-1",
+		"planning",
+		"completed",
+		"Pending confirm",
+		"Pending question",
+		"1/2 completed",
+		`Workflow line1\nline2\nline3\nline4 (run-1): running, 1/3 nodes done`,
+		"Workflow " + strings.Repeat("w", 63) + "… (run-2): succeeded, 2/2 nodes done",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("expected %q in %q", want, msg)
 		}
+	}
+	if strings.Contains(msg, "\r") {
+		t.Fatalf("status message must not contain CR: %q", msg)
 	}
 }
 
@@ -1240,6 +1259,9 @@ func TestSummarizeToolArgs(t *testing.T) {
 func TestTruncateLineAndTruncate(t *testing.T) {
 	if got := truncateLine("a\nb", 10); got != `a\nb` {
 		t.Fatalf("newline replacement = %q", got)
+	}
+	if got := truncateLine("a\r\nb\rc", 20); got != `a\nb\nc` {
+		t.Fatalf("CR/CRLF replacement = %q", got)
 	}
 	if got := truncateLine("abcdef", 4); got != "abc…" {
 		t.Fatalf("truncateLine ascii = %q", got)

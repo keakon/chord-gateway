@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -872,6 +873,10 @@ func formatBindingStatus(ws *config.Workspace, imType, chatID string, state Cont
 	if status := formatMCPStatus(state.MCP); status != "" {
 		sb.WriteString("\n")
 		sb.WriteString(status)
+	}
+	for _, id := range slices.Sorted(maps.Keys(state.WorkflowRuns)) {
+		run := state.WorkflowRuns[id]
+		fmt.Fprintf(&sb, "\nWorkflow %s (%s): %s, %d/%d nodes done", truncateLine(run.Name, 64), id, run.Status, run.Done, run.Total)
 	}
 	if status := formatInputQueueStatus(state.InputQueue); status != "" {
 		sb.WriteString("\n")

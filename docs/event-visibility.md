@@ -29,6 +29,7 @@ The gateway subscribes to these events by default:
 - `session_switched`
 - `mcp_status_changed`
 - `workdir_changed`
+- `workflow_run_changed`
 - `input_queue_changed`
 - `session_transfer_preparing`
 - `session_transfer_status`
@@ -36,6 +37,8 @@ The gateway subscribes to these events by default:
 - `session_transfer_released`
 - `background_result`
 - `image_result`
+
+`workflow_run_changed` updates the run status and completed node count in `/status`. It sends no chat message. Switching sessions clears the previous session's runs.
 
 `progress_notice` is intentionally absent from this list. It is a durable copy of the runtime hint sent to the *model* during a long tool-call chain, not a user-facing progress update; forwarding it to a chat would expose model instructions as messages. The agent's actual progress report arrives through `assistant_message`. This event is also not one of the `event_visibility` opt-in switches; a headless integration that needs the raw reminder can subscribe to it directly from Chord.
 

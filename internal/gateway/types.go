@@ -11,17 +11,18 @@ import (
 // ControlState is the aggregated state of a chord headless process,
 // maintained by the gateway from stdout event stream.
 type ControlState struct {
-	InputQueue        *InputQueue        `json:"input_queue,omitempty"`
-	MCP               *MCPStatusSnapshot `json:"mcp,omitempty"`
-	BindingInstanceID string             `json:"-"`
-	Transfer          *TransferStatus    `json:"-"`
-	SessionID         string             `json:"session_id"`
-	Busy              bool               `json:"busy"`
-	RunningJobs       int                `json:"running_jobs"`
-	Phase             string             `json:"phase"`
-	PhaseDetail       string             `json:"phase_detail"`
-	CurrentRole       string             `json:"current_role,omitempty"`
-	PausedInputs      *PausedInputs      `json:"paused_inputs,omitempty"`
+	InputQueue        *InputQueue                    `json:"input_queue,omitempty"`
+	MCP               *MCPStatusSnapshot             `json:"mcp,omitempty"`
+	WorkflowRuns      map[string]WorkflowRunProgress `json:"workflow_runs,omitempty"`
+	BindingInstanceID string                         `json:"-"`
+	Transfer          *TransferStatus                `json:"-"`
+	SessionID         string                         `json:"session_id"`
+	Busy              bool                           `json:"busy"`
+	RunningJobs       int                            `json:"running_jobs"`
+	Phase             string                         `json:"phase"`
+	PhaseDetail       string                         `json:"phase_detail"`
+	CurrentRole       string                         `json:"current_role,omitempty"`
+	PausedInputs      *PausedInputs                  `json:"paused_inputs,omitempty"`
 	// SuppressUserNotification applies only to the most recent idle event. It
 	// does not change the idle state transition; the router uses it to skip a
 	// user-facing completion reminder for configuration-only quiescence.
@@ -382,7 +383,8 @@ type WorkdirSnapshot struct {
 
 // StatusResponse is the payload for type="status_response".
 type StatusResponse struct {
-	MCP *MCPStatusSnapshot `json:"mcp,omitempty"`
+	MCP          *MCPStatusSnapshot    `json:"mcp,omitempty"`
+	WorkflowRuns []WorkflowRunProgress `json:"workflow_runs,omitempty"`
 
 	InputQueue     *InputQueue        `json:"input_queue,omitempty"`
 	Workspace      string             `json:"workspace"`
@@ -537,6 +539,7 @@ func (s *ControlState) applyStatusResponse(resp *StatusResponse) {
 	}
 	if s.SessionID != resp.SessionID {
 		s.MCP = nil
+		s.WorkflowRuns = nil
 		s.Questions = nil
 		s.LastQuestion = nil
 		s.LastQuestionResolved = nil
@@ -545,6 +548,15 @@ func (s *ControlState) applyStatusResponse(resp *StatusResponse) {
 		s.MCP = nil
 	}
 	s.applyMCPStatus(resp.MCP)
+	if resp.WorkflowRuns != nil {
+		runs := make(map[string]WorkflowRunProgress, len(resp.WorkflowRuns))
+		for _, run := range resp.WorkflowRuns {
+			if run.RunID != "" {
+				runs[run.RunID] = run
+			}
+		}
+		s.WorkflowRuns = runs
+	}
 	// An omitted projection cannot clear known pending work in this session.
 	// Only an explicit summary or a different session replaces that evidence.
 	if s.SessionID != resp.SessionID || resp.PausedInputs != nil {

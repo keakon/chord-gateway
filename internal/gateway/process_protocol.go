@@ -545,6 +545,15 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 			}
 		}
 
+	case workflowRunChangedEvent:
+		if env.Seq < p.state.LastEnvelopeSeq {
+			break
+		}
+		var payload WorkflowRunChangedPayload
+		if json.Unmarshal(env.Payload, &payload) == nil && p.state.applyWorkflowRunChanged(&payload) {
+			eventType = workflowRunChangedEvent
+		}
+
 	case "status_response":
 		if resp := decoded.status; resp != nil {
 			inputs, err := normalizePausedInputs(resp.PausedInputs)
@@ -673,6 +682,7 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 				}
 				p.sessionEpoch = payload.SessionEpoch
 				p.state.MCP = nil
+				p.state.WorkflowRuns = nil
 				if payload.Workspace != "" {
 					p.workspacePath = payload.Workspace
 				}
@@ -847,11 +857,13 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 	}
 
 	if eventType != "" && onEvent != nil {
+		state.WorkflowRuns = cloneWorkflowRuns(state.WorkflowRuns)
 		state.InputQueue = state.InputQueue.clone()
 		onEvent(key, eventType, state)
 	}
 	if onEvent != nil {
 		for _, event := range questionEvents {
+			event.state.WorkflowRuns = cloneWorkflowRuns(event.state.WorkflowRuns)
 			event.state.InputQueue = event.state.InputQueue.clone()
 			onEvent(key, event.kind, event.state)
 		}

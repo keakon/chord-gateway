@@ -34,11 +34,13 @@ func truncate(s string) string {
 	return truncateRunes(s, maxNotificationRunes, ascii)
 }
 
-// truncateLine collapses newlines to "\n" literals and truncates the result to
-// maxRunes runes. Used to render single-line previews of tool arguments.
+var lineBreakReplacer = strings.NewReplacer("\r\n", `\n`, "\r", `\n`, "\n", `\n`)
+
+// truncateLine collapses line breaks (\r\n, \r, \n) to "\n" literals and
+// truncates the result to maxRunes runes. Used to render single-line previews
+// of tool arguments and status fields.
 func truncateLine(s string, maxRunes int) string {
-	s = strings.ReplaceAll(s, "\n", "\\n")
-	return truncateRunes(s, maxRunes, ellipsis)
+	return truncateRunes(lineBreakReplacer.Replace(s), maxRunes, ellipsis)
 }
 
 // maxFeishuButtonLabelRunes bounds a Feishu card button label. Feishu defines

@@ -16,6 +16,7 @@
 - SubAgent 完成通知现在使用 Chord 提供的完整报告，保留检查结果、限制和文件归因，去掉运行期提醒标签与邮箱路由头。报告为空时使用完成摘要；通知仍最多显示 1,000 个字符。
 - `/status` 与 `/queue` 现在会说明随会话恢复（接管、`/resume` 或重启）的队列：这些条目在你发消息前一直保持挂起，因此 `/queue` 会在每条挂起条目后标注 `(restored; send a message to run it)`，而不是把它当作普通排队输入列出。此前恢复的队列看起来已经就绪，实际仍在等待你继续。
 - SubAgent 发出的上下文压力提示现在会标明是哪个 agent 的上下文接近上限（取自 Chord 的 `target_agent_id`）。主会话的提示保持原有文案，主会话的后台任务结果也不再带多余的 `main` 标注。
+- `/status` 现在展示当前会话的工作流进度（`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`），数据来自 Chord 的 `workflow_run_changed` 事件与 `status` 快照。工作流进度更新不发聊天消息，切换会话后会清空上一会话的工作流记录。
 
 ### 变更
 
