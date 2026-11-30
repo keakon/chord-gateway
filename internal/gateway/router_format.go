@@ -1006,24 +1006,31 @@ func appendWorkflowRunProjection(prefix string, state ControlState, paused strin
 	}
 	ids := workflowRunStatusIDs(state)
 	var rows strings.Builder
+	rowsRunes := 0
 	shown := 0
 	for _, id := range ids {
 		run := state.WorkflowRuns[id]
 		line := fmt.Sprintf("\nWorkflow %s (%s): %s, %d/%d nodes done", truncateLine(run.Name, 64), id, run.Status, run.Done, run.Total)
 		remaining := state.WorkflowRunsOmitted + len(ids) - shown - 1
 		footer := workflowRunOmittedFooter(state.WorkflowRunsOmittedUnknown, remaining)
-		if utf8.RuneCountInString(rows.String())+utf8.RuneCountInString(line)+utf8.RuneCountInString(footer) > available {
+		lineRunes := utf8.RuneCountInString(line)
+		if rowsRunes+lineRunes+utf8.RuneCountInString(footer) > available {
 			break
 		}
 		rows.WriteString(line)
+		rowsRunes += lineRunes
 		shown++
 	}
 	remaining := state.WorkflowRunsOmitted + len(ids) - shown
 	footer := workflowRunOmittedFooter(state.WorkflowRunsOmittedUnknown, remaining)
-	if utf8.RuneCountInString(rows.String())+utf8.RuneCountInString(footer) <= available {
-		rows.WriteString(footer)
+	if utf8.RuneCountInString(footer) > available-rowsRunes {
+		footer = ""
 	}
-	return appendPausedInputProjection(prefix+rows.String(), paused)
+	suffix := paused
+	if footer != "" {
+		suffix = footer + suffix
+	}
+	return appendPausedInputProjection(prefix+rows.String(), suffix)
 }
 
 func workflowRunOmittedFooter(unknown bool, omitted int) string {

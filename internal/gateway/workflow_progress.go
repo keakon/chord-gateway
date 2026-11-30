@@ -61,26 +61,71 @@ func evictWorkflowRun(runs map[string]WorkflowRunProgress, order []string) ([]st
 	return order[1:], true
 }
 
-func snapshotWorkflowRuns(progress []WorkflowRunProgress) (map[string]WorkflowRunProgress, []string, int) {
-	runs := make(map[string]WorkflowRunProgress, min(len(progress), maxWorkflowRunSnapshots))
-	var order []string
+func snapshotWorkflowRuns(progress []WorkflowRunProgress, eventOrder []string) (map[string]WorkflowRunProgress, []string, int) {
+	// Chord builds the snapshot from a RunID-keyed map, so non-empty RunIDs are
+	// unique. Two scans preserve the recent-event suffix without staging the
+	// full snapshot in temporary maps and slices.
+	recentRuns := make(map[string]WorkflowRunProgress, min(len(eventOrder), maxWorkflowRunSnapshots))
+	recentIDs := make([]string, 0, min(len(eventOrder), maxWorkflowRunSnapshots))
+	for _, id := range eventOrder {
+		if id == "" {
+			continue
+		}
+		if _, exists := recentRuns[id]; exists {
+			continue
+		}
+		recentRuns[id] = WorkflowRunProgress{}
+		recentIDs = append(recentIDs, id)
+		if len(recentIDs) == maxWorkflowRunSnapshots {
+			break
+		}
+	}
+
 	total := 0
 	for _, run := range progress {
 		if run.RunID == "" {
 			continue
 		}
-		if _, exists := runs[run.RunID]; exists {
-			order = removeWorkflowRunOrder(order, run.RunID)
-		} else {
-			total++
+		total++
+		if _, exists := recentRuns[run.RunID]; exists {
+			recentRuns[run.RunID] = run
 		}
-		runs[run.RunID] = run
-		order = append(order, run.RunID)
+	}
+
+	runs := make(map[string]WorkflowRunProgress, maxWorkflowRunSnapshots+1)
+	order := make([]string, 0, maxWorkflowRunSnapshots+1)
+	retain := func(id string, run WorkflowRunProgress) {
+		runs[id] = run
+		order = append(order, id)
 		if len(runs) > maxWorkflowRunSnapshots {
 			order, _ = evictWorkflowRun(runs, order)
 		}
 	}
+	for _, run := range progress {
+		if run.RunID == "" {
+			continue
+		}
+		if _, isRecent := recentRuns[run.RunID]; isRecent {
+			continue
+		}
+		retain(run.RunID, run)
+	}
+	for _, id := range recentIDs {
+		run, exists := recentRuns[id]
+		if !exists || run.RunID == "" {
+			continue
+		}
+		retain(id, run)
+	}
 	return runs, order, total - len(runs)
+}
+
+func (s *ControlState) resetWorkflowProgress() {
+	s.WorkflowRuns = nil
+	s.WorkflowRunOrder = nil
+	s.WorkflowRunsOmitted = 0
+	s.WorkflowRunsOmittedUnknown = false
+	s.workflowRunEventOrder = nil
 }
 
 func (s *ControlState) applyWorkflowRunChanged(payload *WorkflowRunChangedPayload) bool {
@@ -100,6 +145,15 @@ func (s *ControlState) applyWorkflowRunChanged(payload *WorkflowRunChangedPayloa
 	if len(next) > maxWorkflowRunSnapshots {
 		order, evicted = evictWorkflowRun(next, order)
 	}
+	// An incoming terminal run can itself be evicted; age only retained events.
+	eventOrder := slices.DeleteFunc(slices.Clone(s.workflowRunEventOrder), func(id string) bool {
+		_, exists := next[id]
+		return !exists || id == payload.Progress.RunID
+	})
+	if _, retained := next[payload.Progress.RunID]; retained {
+		eventOrder = append(eventOrder, payload.Progress.RunID)
+	}
+	s.workflowRunEventOrder = eventOrder
 	s.WorkflowRuns = next
 	s.WorkflowRunOrder = order
 	if evicted {

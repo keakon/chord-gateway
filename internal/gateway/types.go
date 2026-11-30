@@ -4,6 +4,7 @@ package gateway
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +18,7 @@ type ControlState struct {
 	WorkflowRunOrder           []string                       `json:"-"`
 	WorkflowRunsOmitted        int                            `json:"-"`
 	WorkflowRunsOmittedUnknown bool                           `json:"-"`
+	workflowRunEventOrder      []string                       // Copy-on-write so read-only state snapshots can share it.
 	BindingInstanceID          string                         `json:"-"`
 	Transfer                   *TransferStatus                `json:"-"`
 	SessionID                  string                         `json:"session_id"`
@@ -542,10 +544,7 @@ func (s *ControlState) applyStatusResponse(resp *StatusResponse) {
 	}
 	if s.SessionID != resp.SessionID {
 		s.MCP = nil
-		s.WorkflowRuns = nil
-		s.WorkflowRunOrder = nil
-		s.WorkflowRunsOmitted = 0
-		s.WorkflowRunsOmittedUnknown = false
+		s.resetWorkflowProgress()
 		s.Questions = nil
 		s.LastQuestion = nil
 		s.LastQuestionResolved = nil
@@ -555,7 +554,11 @@ func (s *ControlState) applyStatusResponse(resp *StatusResponse) {
 	}
 	s.applyMCPStatus(resp.MCP)
 	if resp.WorkflowRuns != nil {
-		s.WorkflowRuns, s.WorkflowRunOrder, s.WorkflowRunsOmitted = snapshotWorkflowRuns(resp.WorkflowRuns)
+		s.WorkflowRuns, s.WorkflowRunOrder, s.WorkflowRunsOmitted = snapshotWorkflowRuns(resp.WorkflowRuns, s.workflowRunEventOrder)
+		s.workflowRunEventOrder = slices.DeleteFunc(slices.Clone(s.workflowRunEventOrder), func(id string) bool {
+			_, exists := s.WorkflowRuns[id]
+			return !exists
+		})
 		s.WorkflowRunsOmittedUnknown = false
 	}
 	// An omitted projection cannot clear known pending work in this session.

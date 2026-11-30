@@ -687,10 +687,7 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 				}
 				p.sessionEpoch = payload.SessionEpoch
 				p.state.MCP = nil
-				p.state.WorkflowRuns = nil
-				p.state.WorkflowRunOrder = nil
-				p.state.WorkflowRunsOmitted = 0
-				p.state.WorkflowRunsOmittedUnknown = false
+				p.state.resetWorkflowProgress()
 				if payload.Workspace != "" {
 					p.workspacePath = payload.Workspace
 				}
@@ -874,6 +871,7 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 		for _, event := range questionEvents {
 			event.state.WorkflowRuns = cloneWorkflowRuns(event.state.WorkflowRuns)
 			event.state.WorkflowRunOrder = cloneWorkflowRunOrder(event.state.WorkflowRunOrder)
+			event.state.workflowRunEventOrder = cloneWorkflowRunOrder(event.state.workflowRunEventOrder)
 			event.state.InputQueue = event.state.InputQueue.clone()
 			onEvent(key, event.kind, event.state)
 		}

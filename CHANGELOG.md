@@ -28,6 +28,10 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 ### Fixed
 
 - `/status` now retains at most 32 workflow summaries per session, preferring active and recent runs. Session, phase and error fields take priority over workflow rows; snapshot omissions show an exact count, while event-driven evictions use an unknown-count notice.
+- Binding status now preserves the full last-error text when a workflow omission notice does not fit the remaining message budget.
+- Repeated `/status` snapshots no longer rotate the 32 retained workflow summaries or evict a recently updated run when more than 32 runs share the same priority.
+- Automatic restarts now preserve an activated takeover's session. If its pin is missing, unreadable or points to another session, the gateway refuses to start a replacement and keeps the transfer record for explicit recovery.
+- After the source releases a session, takeover recovery keeps the ingress route blocked until the target activation is acknowledged and persisted, so a failed confirmation cannot admit tasks that would be quarantined.
 - When `/takeover` starts in chat without `--timeout`, the gateway keeps watching after the first `draining` reply. It finishes activation once the source releases the session and notifies the chat, or reports that the transfer could not be confirmed.
 - If a gateway-managed Chord process exits unexpectedly while handling a request, the chat now receives an interruption notice. The gateway does not resend the request.
 - DingTalk's unconfirmed text sends now preserve `ErrDeliveryOutcomeUnknown` in the error chain, including cancellation during an in-flight request. Token acquisition failures and cancellation before sending remain definite non-deliveries; uncertain messages are still not retried.
