@@ -95,6 +95,15 @@ DOCUMENTED_CONSTANTS = [
             ("docs/operations_CN.md", r"另受 ([\d,]+) 条"),
         ],
     },
+    {
+        "name": "maxWorkflowRunSnapshots",
+        "source": "internal/gateway/workflow_progress.go",
+        "source_re": r"\bconst maxWorkflowRunSnapshots = (\d+)",
+        "docs": [
+            ("docs/event-visibility.md", r"retains at most ([\d,]+) workflow summaries"),
+            ("docs/event-visibility_CN.md", r"最多保留 ([\d,]+) 条工作流摘要"),
+        ],
+    },
 ]
 
 

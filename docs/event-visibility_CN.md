@@ -38,7 +38,7 @@ gateway 默认订阅以下事件：
 - `background_result`
 - `image_result`
 
-`workflow_run_changed` 更新 `/status` 中的工作流状态和已完成节点数，不发聊天消息。切换会话后，`/status` 不再显示上一会话的工作流。
+`workflow_run_changed` 更新 `/status` 中的工作流状态和已完成节点数，不发聊天消息。切换会话后，`/status` 不再显示上一会话的工作流。网关每个会话最多保留 32 条工作流摘要，优先保留活跃和较新的运行。完整 `status` 快照会准确报告省略条数；在下一次快照到达前，事件流淘汰的记录会显示为数量未知。工作流行只使用会话、阶段和错误字段之后剩余的消息预算。
 
 `progress_notice` 有意不在默认订阅内。它是长工具链中发给**模型**的运行时提示的持久副本，不是面向用户的进展更新；转发到聊天里会把模型指令当作消息暴露给终端用户。代理真正的进展汇报通过 `assistant_message` 发送。该事件也不属于 `event_visibility` 的可选开关；需要原始提醒的 headless 集成方可直接从 Chord 订阅。
 

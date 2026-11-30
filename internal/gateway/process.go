@@ -685,6 +685,7 @@ func (p *ChordProcess) State() ControlState {
 	state := p.state
 	state.MCP = p.state.MCP.clone()
 	state.WorkflowRuns = cloneWorkflowRuns(state.WorkflowRuns)
+	state.WorkflowRunOrder = cloneWorkflowRunOrder(state.WorkflowRunOrder)
 	state.InputQueue = state.InputQueue.clone()
 	return state
 }
@@ -780,6 +781,7 @@ func (p *ChordProcess) WaitStatus(ctx context.Context, questionIDs ...string) (C
 	state, err := waitForEnvelope(ctx, p, &p.statusWaiters, cmd)
 	state.MCP = state.MCP.clone()
 	state.WorkflowRuns = cloneWorkflowRuns(state.WorkflowRuns)
+	state.WorkflowRunOrder = cloneWorkflowRunOrder(state.WorkflowRunOrder)
 	state.InputQueue = state.InputQueue.clone()
 	return state, err
 }

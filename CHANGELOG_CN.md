@@ -16,7 +16,7 @@
 - SubAgent 完成通知现在使用 Chord 提供的完整报告，保留检查结果、限制和文件归因，去掉运行期提醒标签与邮箱路由头。报告为空时使用完成摘要；通知仍最多显示 1,000 个字符。
 - 手动恢复或重启后，如果恢复队列仍暂停，`/status` 和 `/queue` 会说明这一状态。`/queue` 在每条挂起输入后标注 `(restored; send a message to run it)`。
 - SubAgent 发出的上下文压力提示现在会标明是哪个 agent 的上下文接近上限（取自 Chord 的 `target_agent_id`）。主会话的提示保持原有文案，主会话的后台任务结果也不再带多余的 `main` 标注。
-- `/status` 现在展示当前会话的工作流进度（`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`），数据来自 Chord 的 `workflow_run_changed` 事件与 `status` 快照。工作流进度更新不发聊天消息，切换会话后会清空上一会话的工作流记录。
+- `/status` 现在展示当前会话的工作流摘要（`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`），数据来自 Chord 的 `workflow_run_changed` 事件与 `status` 快照。工作流进度更新不发聊天消息，切换会话后会清空上一会话的工作流记录。
 
 ### 变更
 
@@ -27,6 +27,7 @@
 
 ### 修复
 
+- `/status` 每个会话最多保留 32 条工作流摘要，优先保留活跃和较新的运行。会话、阶段和错误字段优先于工作流行；快照省略的数量准确可见，事件流淘汰的数量则显示为未知。
 - 在聊天中发起 `/takeover` 且不指定 `--timeout` 时，网关会在首次收到 `draining` 后继续观察。源端释放会话后，网关完成激活并在聊天中通知结果；无法确认移交时也会给出提示。
 - 网关托管的 Chord 进程在处理请求时意外退出，聊天现在会收到中断通知。网关不会重发该请求。
 - 钉钉未确认的文本发送现在在错误链中保留 `ErrDeliveryOutcomeUnknown`，包括请求在途取消。发送前的 token 获取失败与等待取消仍按确定未投递处理，未知结果仍不会重试。

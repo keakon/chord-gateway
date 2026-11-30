@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/keakon/chord-gateway/config"
 )
@@ -877,10 +878,6 @@ func formatBindingStatus(ws *config.Workspace, imType, chatID string, state Cont
 		sb.WriteString("\n")
 		sb.WriteString(status)
 	}
-	for _, id := range slices.Sorted(maps.Keys(state.WorkflowRuns)) {
-		run := state.WorkflowRuns[id]
-		fmt.Fprintf(&sb, "\nWorkflow %s (%s): %s, %d/%d nodes done", truncateLine(run.Name, 64), id, run.Status, run.Done, run.Total)
-	}
 	if status := formatInputQueueStatus(state.InputQueue); status != "" {
 		sb.WriteString("\n")
 		sb.WriteString(status)
@@ -972,5 +969,69 @@ func formatBindingStatus(ws *config.Workspace, imType, chatID string, state Cont
 		}
 		fmt.Fprintf(&sb, "\n📋 Todos: %d/%d completed", completed, len(state.Todos))
 	}
-	return appendPausedInputProjection(sb.String(), formatPausedInputs(state.PausedInputs))
+	return appendWorkflowRunProjection(sb.String(), state, formatPausedInputs(state.PausedInputs))
+}
+
+func workflowRunStatusIDs(state ControlState) []string {
+	var active, terminal []string
+	seen := make(map[string]struct{}, len(state.WorkflowRuns))
+	appendID := func(id string) {
+		run, ok := state.WorkflowRuns[id]
+		if !ok {
+			return
+		}
+		if _, exists := seen[id]; exists {
+			return
+		}
+		seen[id] = struct{}{}
+		if workflowRunTerminal(run.Status) {
+			terminal = append(terminal, id)
+		} else {
+			active = append(active, id)
+		}
+	}
+	for i := len(state.WorkflowRunOrder) - 1; i >= 0; i-- {
+		appendID(state.WorkflowRunOrder[i])
+	}
+	for _, id := range slices.Sorted(maps.Keys(state.WorkflowRuns)) {
+		appendID(id)
+	}
+	return append(active, terminal...)
+}
+
+func appendWorkflowRunProjection(prefix string, state ControlState, paused string) string {
+	available := maxNotificationRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(paused)
+	if available < 0 {
+		available = 0
+	}
+	ids := workflowRunStatusIDs(state)
+	var rows strings.Builder
+	shown := 0
+	for _, id := range ids {
+		run := state.WorkflowRuns[id]
+		line := fmt.Sprintf("\nWorkflow %s (%s): %s, %d/%d nodes done", truncateLine(run.Name, 64), id, run.Status, run.Done, run.Total)
+		remaining := state.WorkflowRunsOmitted + len(ids) - shown - 1
+		footer := workflowRunOmittedFooter(state.WorkflowRunsOmittedUnknown, remaining)
+		if utf8.RuneCountInString(rows.String())+utf8.RuneCountInString(line)+utf8.RuneCountInString(footer) > available {
+			break
+		}
+		rows.WriteString(line)
+		shown++
+	}
+	remaining := state.WorkflowRunsOmitted + len(ids) - shown
+	footer := workflowRunOmittedFooter(state.WorkflowRunsOmittedUnknown, remaining)
+	if utf8.RuneCountInString(rows.String())+utf8.RuneCountInString(footer) <= available {
+		rows.WriteString(footer)
+	}
+	return appendPausedInputProjection(prefix+rows.String(), paused)
+}
+
+func workflowRunOmittedFooter(unknown bool, omitted int) string {
+	if unknown {
+		return "\nAdditional workflow runs are omitted."
+	}
+	if omitted > 0 {
+		return fmt.Sprintf("\n%d more workflow runs not shown.", omitted)
+	}
+	return ""
 }

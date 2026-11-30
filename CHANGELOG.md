@@ -16,7 +16,7 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 - SubAgent completion notifications now use Chord's full report, including checks, limitations and file-attribution details, with runtime reminder tags and mailbox routing headers removed. Empty reports use the completion summary; notifications keep the existing 1,000-character limit.
 - When a manual resume or restart leaves the restored queue paused, `/status` and `/queue` show that it is held. `/queue` marks each held entry `(restored; send a message to run it)`.
 - A context-pressure notice emitted by a SubAgent now shows which agent is under pressure, from Chord's `target_agent_id`. Main-session notices keep their previous wording, and main-session background results no longer carry a redundant `main` label.
-- `/status` now shows workflow runs for the current session (`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`) from Chord's `workflow_run_changed` event and `status` snapshots. Workflow progress updates send no chat messages, and switching sessions clears the previous session's runs.
+- `/status` now shows workflow summaries for the current session (`Workflow <name> (<run_id>): <status>, <done>/<total> nodes done`) from Chord's `workflow_run_changed` event and `status` snapshots. Workflow progress updates send no chat messages, and switching sessions clears the previous session's runs.
 
 ### Changed
 
@@ -27,6 +27,7 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 
 ### Fixed
 
+- `/status` now retains at most 32 workflow summaries per session, preferring active and recent runs. Session, phase and error fields take priority over workflow rows; snapshot omissions show an exact count, while event-driven evictions use an unknown-count notice.
 - When `/takeover` starts in chat without `--timeout`, the gateway keeps watching after the first `draining` reply. It finishes activation once the source releases the session and notifies the chat, or reports that the transfer could not be confirmed.
 - If a gateway-managed Chord process exits unexpectedly while handling a request, the chat now receives an interruption notice. The gateway does not resend the request.
 - DingTalk's unconfirmed text sends now preserve `ErrDeliveryOutcomeUnknown` in the error chain, including cancellation during an in-flight request. Token acquisition failures and cancellation before sending remain definite non-deliveries; uncertain messages are still not retried.

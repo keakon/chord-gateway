@@ -54,7 +54,15 @@ func TestWorkflowProgressOrdersSnapshotsAndSwitches(t *testing.T) {
 	if pushes != 1 || !strings.Contains(formatBindingStatus(nil, "", "", p.State()), "review (run): succeeded, 1/1") {
 		t.Fatalf("pushes = %d, runs = %v", pushes, p.State().WorkflowRuns)
 	}
+	p.mu.Lock()
+	p.state.WorkflowRunsOmitted = 4
+	p.state.WorkflowRunsOmittedUnknown = true
+	p.mu.Unlock()
 	send("session_switched", 4, `{"session_id":"second","session_epoch":2}`)
+	state := p.State()
+	if len(state.WorkflowRuns) != 0 || len(state.WorkflowRunOrder) != 0 || state.WorkflowRunsOmitted != 0 || state.WorkflowRunsOmittedUnknown {
+		t.Fatalf("session switch retained workflow projection: %+v", state)
+	}
 	send(workflowRunChangedEvent, 5, `{"session_id":"first","progress":{"run_id":"run","status":"running"}}`)
 	if pushes != 1 || len(p.State().WorkflowRuns) != 0 {
 		t.Fatal("old session progress leaked into current state")
@@ -66,16 +74,19 @@ func TestWorkflowProgressSnapshotsAreIndependent(t *testing.T) {
 	change := func(s ControlState) {
 		t.Helper()
 		run, ok := s.WorkflowRuns["run"]
-		if !ok || run.Nodes[0].ID != "b" || run.Nodes[0].DependsOn[0] != "a" || run.Nodes[0].WaitingFor[0] != "a" {
+		if !ok || run.RunID != "run" || run.Name != "review" || run.Status != "running" || run.Done != 1 || run.Total != 2 {
 			t.Fatalf("changed workflow snapshot: %+v", s.WorkflowRuns)
 		}
-		run.Nodes[0].ID = "changed"
-		run.Nodes[0].DependsOn[0] = "changed"
-		run.Nodes[0].WaitingFor[0] = "changed"
+		if len(s.WorkflowRunOrder) != 1 || s.WorkflowRunOrder[0] != "run" || s.WorkflowRunsOmitted != 0 || s.WorkflowRunsOmittedUnknown {
+			t.Fatalf("changed workflow projection metadata: %+v", s)
+		}
+		s.WorkflowRunOrder[0] = "changed"
+		s.WorkflowRunsOmitted = 9
+		s.WorkflowRunsOmittedUnknown = true
 		delete(s.WorkflowRuns, "run")
 	}
 	p.onEvent = func(_ string, _ string, s ControlState) { change(s) }
-	p.processEnvelope(&HeadlessEnvelope{Type: workflowRunChangedEvent, Payload: json.RawMessage(`{"session_id":"session","progress":{"run_id":"run","nodes":[{"id":"b","depends_on":["a"],"waiting_for":["a"]}]}}`)})
+	p.processEnvelope(&HeadlessEnvelope{Type: workflowRunChangedEvent, Payload: json.RawMessage(`{"session_id":"session","progress":{"run_id":"run","name":"review","status":"running","done":1,"total":2}}`)})
 	change(p.State())
 	change(p.State())
 }
@@ -127,7 +138,7 @@ func TestWaitStatusOwnsSnapshotsAcrossConcurrentWaiters(t *testing.T) {
 		Type: "status_response",
 		Payload: json.RawMessage(`{
 			"session_id":"session",
-			"workflow_runs":[{"run_id":"run","name":"deploy","status":"running","done":1,"total":2,"nodes":[{"id":"build","status":"succeeded","depends_on":["lint"],"waiting_for":["lint"]}]}],
+			"workflow_runs":[{"run_id":"run","name":"deploy","status":"running","done":1,"total":2}],
 			"mcp":{
 				"schema_version":1,
 				"binding_id":"b1",
@@ -148,8 +159,11 @@ func TestWaitStatusOwnsSnapshotsAcrossConcurrentWaiters(t *testing.T) {
 	assertUnmodified := func(label string, s ControlState) {
 		t.Helper()
 		run, ok := s.WorkflowRuns["run"]
-		if !ok || run.Nodes[0].ID != "build" || run.Nodes[0].DependsOn[0] != "lint" || run.Nodes[0].WaitingFor[0] != "lint" {
+		if !ok || run.RunID != "run" || run.Name != "deploy" || run.Status != "running" || run.Done != 1 || run.Total != 2 {
 			t.Fatalf("%s workflow snapshot mutated: %+v", label, s.WorkflowRuns)
+		}
+		if len(s.WorkflowRunOrder) != 1 || s.WorkflowRunOrder[0] != "run" || s.WorkflowRunsOmitted != 0 || s.WorkflowRunsOmittedUnknown {
+			t.Fatalf("%s workflow projection metadata mutated: %+v", label, s)
 		}
 		if s.MCP == nil || len(s.MCP.Servers) != 1 ||
 			s.MCP.Servers[0].Ref.ServerName != "srv" ||
@@ -162,10 +176,9 @@ func TestWaitStatusOwnsSnapshotsAcrossConcurrentWaiters(t *testing.T) {
 		}
 	}
 	mutateAll := func(s *ControlState) {
-		run := s.WorkflowRuns["run"]
-		run.Nodes[0].ID = "changed"
-		run.Nodes[0].DependsOn[0] = "changed"
-		run.Nodes[0].WaitingFor[0] = "changed"
+		s.WorkflowRunOrder[0] = "changed"
+		s.WorkflowRunsOmitted = 9
+		s.WorkflowRunsOmittedUnknown = true
 		delete(s.WorkflowRuns, "run")
 
 		s.MCP.Servers[0].Ref.ServerName = "changed"
