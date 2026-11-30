@@ -27,6 +27,7 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 
 ### Fixed
 
+- `/takeover status` for an incoming transfer that is still waiting on its source no longer holds the chat operation gate for the full source query; a route admission barrier refuses new tasks as retryable instead. Other transfer states, and chats with tasks already in flight, keep the query serialized and leave the route unchanged.
 - `/status` now retains at most 32 workflow summaries per session, preferring active and recent runs. Session, phase and error fields take priority over workflow rows; snapshot omissions show an exact count, while event-driven evictions use an unknown-count notice.
 - Binding status now preserves the full last-error text when a workflow omission notice does not fit the remaining message budget.
 - Repeated `/status` snapshots no longer rotate the 32 retained workflow summaries or evict a recently updated run when more than 32 runs share the same priority.

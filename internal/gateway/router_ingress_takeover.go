@@ -325,10 +325,26 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		}
 	}
 	releaseForQuery := routeExists && routePhase == "changing"
+	var querySettle *routeChangeSettle
+	// Only an incoming transfer still waiting on its source owns the barrier
+	// after the query. For any other guard routeMayOpen stays false, so the
+	// barrier would leave the route changing with no settle path; keep those
+	// queries serialized on the gate instead.
+	if routeExists && routePhase == "active" && record.Direction == "incoming" && ingressTakeoverPending(record.Status.State) {
+		if revision, finish, changeErr := r.beginIngressRouteChangeWithRevision(ctx, ticket.Identity, ""); changeErr == nil {
+			routeRevision, routePhase = revision, "changing"
+			querySettle = r.newTakeoverRouteSettle(key, finish)
+			releaseForQuery = true
+			defer func() {
+				if querySettle.call() != nil && result.Reason != "route_change_incomplete" {
+					result = unknown("route_change_incomplete")
+				}
+			}()
+		}
+	}
 	if releaseForQuery {
-		// Active routes can admit a task before dispatch observes the transfer
-		// guard and quarantines it, so only yield when admission is already
-		// retryable.
+		// Keep a changing route as the admission barrier while the read-only
+		// source query runs without holding the chat operation gate.
 		releaseGate()
 		releaseGate = func() {}
 	}
@@ -365,8 +381,14 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		r.enqueueIngressReply(msg, formatTransferRecordStatus(record)+"\nSource status did not match this transfer. Showing the last locally recorded state.")
 		return DispatchResult{"completed", ""}
 	}
-	var settle *routeChangeSettle
-	if status.State == transferStatePrepareFailed && record.Direction == "incoming" && routeExists && routePhase == "changing" {
+	settle := querySettle
+	if querySettle != nil && record.Direction == "incoming" && cliErr == nil &&
+		(ingressTakeoverPending(status.State) || status.State == "released") {
+		if err := r.resolveIngressTakeoverUnknown(ctx, msg, status.TransferID, im.IngressSubmitted); err != nil {
+			return unknown("transfer_status_commit_unknown")
+		}
+	}
+	if settle == nil && status.State == transferStatePrepareFailed && record.Direction == "incoming" && routeExists && routePhase == "changing" {
 		finish, e := r.beginIngressRecoveryChange(ctx, ticket.Identity, status.TransferID)
 		if e != nil {
 			return reject("undelivered_inputs")
