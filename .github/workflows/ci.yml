@@ -89,6 +89,28 @@ jobs:
       - name: Build every supported target
         run: ./scripts/check_build_matrix.sh
 
+  module-tidiness:
+    name: Module tidiness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check module files
+        run: go mod tidy -diff
+
+  resource-scripts:
+    name: Resource script checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check shell syntax
+        run: make shell-syntax-check
+      - name: Test resource scripts
+        run: bash scripts/test_resource_scripts.sh
+
   contract:
     name: Chord process contracts
     runs-on: ubuntu-latest

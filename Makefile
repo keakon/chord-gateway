@@ -27,7 +27,7 @@ COVERAGE_FILE ?= coverage.out
 # Override to point at an existing checkout: CHORD_REPO=/path/to/chord make contract
 CHORD_REPO ?= ../chord
 
-.PHONY: help ci preflight build fmt fmt-check deps-check test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync contract clean
+.PHONY: help ci preflight build fmt fmt-check deps-check test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
 
 help:
 	@echo "preflight   pre-push checks: formatting, module tidiness, vet, staticcheck, short tests"
@@ -146,9 +146,12 @@ docs-check:
 	python3 -m unittest discover -s scripts -p 'test_check_docs.py'
 	python3 scripts/check-docs.py
 
-resource-scripts-check:
-	bash -n scripts/test_tmpdir.sh scripts/test_resource_scripts.sh scripts/check_build_matrix.sh
-	bash -n scripts/install.sh scripts/test_install.sh
+shell-syntax-check:
+	@for script in scripts/test_tmpdir.sh scripts/test_resource_scripts.sh scripts/check_build_matrix.sh scripts/install.sh scripts/test_install.sh; do \
+		bash -n "$$script" || exit $$?; \
+	done
+
+resource-scripts-check: shell-syntax-check
 	bash scripts/test_resource_scripts.sh
 	bash scripts/test_install.sh
 
