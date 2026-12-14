@@ -26,7 +26,9 @@ WeChat, Feishu, Telegram, WeCom, DingTalk, Discord, and Slack accept only the pa
 
 The owner has local control equivalent to the gateway process, including existing shell commands; pairing is not a directory sandbox.
 
-Automatic session pins are keyed by workspace and route, not by owner. One workspace binding is one conversation: re-binding the same chat, moving it to a different platform account, or re-pairing to a different owner all continue the previous session, so a second owner can read what the first owner left behind. Use `/new`, delete the pin, or `pairing reset` to isolate. Do not share a workspace binding between owners you would not share a terminal with. Bind only trusted groups because replies are visible to members. Account changes block the old identity; stop the service and reset locally before reauthorization. See [pairing and reset](./pairing.md).
+The owner is the paired IM sender. The gateway remembers the last session for each workspace, platform and chat. If you switch between your own accounts and keep the same binding and session pin, you can continue the conversation. Separate chats keep separate pins even when the gateway runs under one OS user.
+
+If another person takes over the same binding with the pin intact, they may see the previous conversation. Use `/new` or delete the pin to start fresh. Account changes block the old identity. Before reauthorizing, stop the service and run `pairing reset` locally to clear that platform's bindings and pins. This leaves the Chord session history intact. Share access only with people you would trust with your terminal. Bind only trusted groups because replies are visible to members. See [pairing and reset](./pairing.md).
 
 Feishu card callbacks require verified app, user, chat, request and binding targets; plain text cannot impersonate a trusted card action. Accepted card parameters, form values and card tokens stay in memory and are not persisted in intake records. A gateway restart makes pending card controls unavailable; check `/status` and use a newly presented interaction. Retained input bodies and ingress backups remain sensitive local state.
 

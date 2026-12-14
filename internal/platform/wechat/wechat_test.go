@@ -125,10 +125,15 @@ func TestWechatAdapterTrustedLoginBaseURL(t *testing.T) {
 		wantErr    bool
 	}{
 		{name: "unconfigured HTTPS endpoint", raw: " https://api.example.com/ ", want: "https://api.example.com"},
+		{name: "empty fragment rejected", raw: "https://api.example.com/v2#", wantErr: true},
+		{name: "encoded hash preserved", raw: "https://api.example.com/v2%23", want: "https://api.example.com/v2%23"},
 		{name: "configured endpoint matches case-insensitively", configured: "HTTPS://API.EXAMPLE.COM/root/", raw: "https://api.example.com/v2/", want: "https://api.example.com/v2"},
 		{name: "userinfo rejected", raw: "https://user@api.example.com", wantErr: true},
 		{name: "missing host rejected", raw: "https:///path", wantErr: true},
 		{name: "unconfigured HTTP rejected", raw: "http://api.example.com", wantErr: true},
+		{name: "explicit remote HTTP rejected", configured: "http://api.example.com", raw: "http://api.example.com", wantErr: true},
+		{name: "explicit loopback HTTP", configured: "http://[::1]:8080", raw: "http://[::1]:8080", want: "http://[::1]:8080"},
+		{name: "implicit loopback HTTP rejected", raw: "http://127.0.0.1", wantErr: true},
 		{name: "configured scheme mismatch rejected", configured: "https://api.example.com", raw: "http://api.example.com", wantErr: true},
 		{name: "configured host mismatch rejected", configured: "https://api.example.com", raw: "https://evil.example.com", wantErr: true},
 	}
@@ -148,6 +153,70 @@ func TestWechatAdapterTrustedLoginBaseURL(t *testing.T) {
 				t.Fatalf("trustedLoginBaseURL(%q) = %q, %v; want %q", tt.raw, got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestWechatStopsHTTPDowngrade(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed redirect to HTTP")
+	}))
+	defer target.Close()
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	imCfg := config.IMAdapterConfig{Wechat: &config.WechatConfig{BaseURL: source.URL}}
+	a, err := NewWechatAdapter(nil, imCfg, &config.Paths{StateDir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.httpClient.Transport = source.Client().Transport
+	resp, err := a.apiGet("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("expected original redirect response, got HTTP %d", resp.StatusCode)
+	}
+}
+
+func TestWechatRejectsInsecureSavedEndpoint(t *testing.T) {
+	a := newTestAdapter(t)
+	a.tokenFile = filepath.Join(t.TempDir(), "token.json")
+	for _, tc := range []struct {
+		name    string
+		baseURL string
+	}{
+		{name: "remote HTTP", baseURL: "http://api.example.com"},
+		{name: "empty fragment", baseURL: "https://api.example.com/v2#"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(TokenData{BaseURL: tc.baseURL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(a.tokenFile, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if token := a.loadToken(); token != nil {
+				t.Errorf("accepted saved endpoint %q without an explicit override", tc.baseURL)
+			}
+		})
+	}
+}
+
+func TestWechatRejectsInvalidRenewalEndpoint(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"confirmed","baseurl":"http://api.example.com"}`)
+	}))
+	defer ts.Close()
+	a := newTestAdapter(t)
+	a.imCfg.Wechat.BaseURL = ts.URL
+	original := a.token.Load()
+	a.pollQRStatusForRelogin(t.Context(), "qr")
+	if a.token.Load() != original || a.loadToken() != nil {
+		t.Fatal("invalid renewal replaced or saved a token")
 	}
 }
 

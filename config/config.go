@@ -3,6 +3,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -475,6 +477,19 @@ func IsAllowedWorkspacePath(path string) bool {
 	return false
 }
 
+func ParseWechatBaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	// url.Parse drops a trailing '#', but API paths are appended to the raw URL.
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("invalid WeChat API base URL")
+	}
+	host := u.Hostname()
+	if u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
+		return u, nil
+	}
+	return nil, fmt.Errorf("WeChat API requires HTTPS except on loopback")
+}
+
 // Validate checks the configuration for correctness, returning an error
 // for invalid combinations that would cause ambiguous routing.
 func (c *Config) Validate() error {
@@ -540,6 +555,15 @@ func (c *Config) Validate() error {
 
 		if err := c.validateAccess(im); err != nil {
 			return err
+		}
+		if im.Wechat != nil && im.Wechat.BaseURL != "" {
+			u, err := ParseWechatBaseURL(im.Wechat.BaseURL)
+			if err != nil {
+				return fmt.Errorf("ims.wechat.base_url: %w", err)
+			}
+			if u.Scheme == "http" && c.EffectiveProxyURL(*im) != "" {
+				return fmt.Errorf("ims.wechat.base_url: loopback HTTP requires a direct connection without proxy_url")
+			}
 		}
 		if err := ValidateProxyURL("ims."+typ+".proxy_url", im.ProxyURLValue()); err != nil {
 			return err

@@ -228,8 +228,17 @@ func NewWechatAdapter(cfg *config.Config, imCfg config.IMAdapterConfig, paths *c
 		notifier:   host,
 		storageDir: storageDir,
 		tokenFile:  tokenFile,
-		httpClient: &http.Client{Timeout: 40 * time.Second, Transport: im.ProxiedTransport(proxyFunc)},
-		proxyFunc:  proxyFunc,
+		httpClient: &http.Client{
+			Timeout:   40 * time.Second,
+			Transport: im.ProxiedTransport(proxyFunc),
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "https" || len(via) >= 10 {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
+		proxyFunc: proxyFunc,
 	}
 
 	// Try to load existing token.
@@ -281,9 +290,17 @@ func (a *WechatAdapter) pollQRStatusForRelogin(ctx context.Context, qrcodeID str
 		}
 		switch resp.Status {
 		case "confirmed":
+			baseURL, err := a.trustedLoginBaseURL(resp.BaseURL)
+			if err != nil {
+				log.Warnf("wechat ilink: re-login failed: %v", err)
+				if a.notifier != nil {
+					a.notifier.HandleLoginResult("wechat", false, err.Error())
+				}
+				return
+			}
 			a.publishToken(&TokenData{
 				Token:     resp.BotToken,
-				BaseURL:   resp.BaseURL,
+				BaseURL:   baseURL,
 				AccountID: resp.ILinkBotID,
 				UserID:    resp.ILinkUserID,
 				SavedAt:   time.Now().Format(time.RFC3339),
@@ -550,16 +567,16 @@ func (a *WechatAdapter) login(ctx context.Context) error {
 
 func (a *WechatAdapter) trustedLoginBaseURL(raw string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
-		return "", fmt.Errorf("wechat ilink: invalid login base URL")
+	u, err := config.ParseWechatBaseURL(raw)
+	if err != nil {
+		return "", fmt.Errorf("wechat ilink: invalid login base URL: %w", err)
 	}
 	configured := ""
 	if a.imCfg.Wechat != nil {
 		configured = strings.TrimRight(strings.TrimSpace(a.imCfg.Wechat.BaseURL), "/")
 	}
 	if configured != "" {
-		cu, parseErr := url.Parse(configured)
+		cu, parseErr := config.ParseWechatBaseURL(configured)
 		if parseErr != nil || !strings.EqualFold(cu.Scheme, u.Scheme) || !strings.EqualFold(cu.Host, u.Host) {
 			return "", fmt.Errorf("wechat ilink: login base URL does not match configured endpoint")
 		}
@@ -682,6 +699,14 @@ func (a *WechatAdapter) loadToken() *TokenData {
 	if err := json.Unmarshal(data, &token); err != nil {
 		log.Warnf("wechat ilink: failed to parse token file path=%v error=%v", a.tokenFile, err)
 		return nil
+	}
+	if a.imCfg.Wechat == nil || a.imCfg.Wechat.BaseURL == "" {
+		baseURL, err := a.trustedLoginBaseURL(token.BaseURL)
+		if err != nil {
+			log.Warnf("wechat ilink: ignoring saved token: %v", err)
+			return nil
+		}
+		token.BaseURL = baseURL
 	}
 	return &token
 }

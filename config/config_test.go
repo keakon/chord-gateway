@@ -9,6 +9,35 @@ import (
 	"time"
 )
 
+func TestValidateWechatBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		base, proxy string
+		ok          bool
+	}{
+		{"", "", true},
+		{"https://api.example.com/v2/", "http://proxy.example.com", true},
+		{"https://api.example.com/v2%23", "", true},
+		{"https://api.example.com/v2#", "", false},
+		{"https://api.example.com/v2#section", "", false},
+		{"http://127.0.0.1:8080", "", true},
+		{"http://[::1]:8080", "", true},
+		{"http://localhost:8080", "", true},
+		{"http://localhost:8080", "http://proxy.example.com", false},
+		{"http://localhost.example.com", "", false},
+		{"http://192.0.2.1", "", false},
+		{"https://user:private-value@api.example.com", "", false},
+		{"https://:443", "", false},
+		{"ftp://localhost", "", false},
+		{"invalid", "", false},
+	} {
+		cfg := Config{ProxyURL: tc.proxy, IMs: []IMAdapterConfig{{Wechat: &WechatConfig{BaseURL: tc.base}}}}
+		err := cfg.Validate()
+		if (err == nil) != tc.ok || err != nil && (!strings.Contains(err.Error(), "ims.wechat.base_url") || strings.Contains(err.Error(), "private-value")) {
+			t.Errorf("base %q proxy %q: Validate() = %v", tc.base, tc.proxy, err)
+		}
+	}
+}
+
 func TestValidate_WechatMultiWorkspace_AllowsUnboundChats(t *testing.T) {
 	cfg := &Config{
 		IMs: []IMAdapterConfig{{Wechat: &WechatConfig{}}},

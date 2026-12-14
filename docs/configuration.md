@@ -70,6 +70,8 @@ Task guide: [WeChat iLink guide](./wechat.md)
 
 Notes:
 
+- Use HTTPS for `base_url`. For local testing, HTTP works only with an explicit `localhost` or loopback IP address and no global or WeChat `proxy_url`. Omit credentials, query strings and fragments. The gateway stops at redirects to HTTP.
+- If you omit `base_url`, the gateway requires HTTPS for the address returned at login or stored with the token. If the saved address fails this check, scan the QR code again.
 - The QR login API requires `bot_type=3`.
 - The gateway hardcodes that fixed protocol constant and does not expose it in config.
 - Each WeChat chat routes through its explicit binding.
@@ -267,6 +269,7 @@ Additional path behavior:
 - The default log file is `<state_dir>/gateway.log`; it rotates at 10 MiB, keeps 3 backups, and does not gzip-compress rotated logs.
 - `session_pins_file`, `ims.wechat.token_path`, `chord_path`, `chord_state_dir`, and `workspaces.<id>.path` support `~` expansion.
 - The gateway does not watch for external config file changes. Config is loaded at startup.
+- On Unix, the gateway warns at startup if the file mode grants group or other users read or write access. Startup continues without changing permissions. Run `chmod 600 config.yaml` with your config file's path to restrict access to its owner.
 - Unsupported or removed YAML keys, including fields inherited through anchors and merges, are reported in the gateway log with their source line and ignored; the file still loads.
 - `/bind` updates the selected platform owner and `chat_bindings` only after durable YAML writeback. Local `pairing reset --platform <platform>` removes that platform identity and bindings. Other config changes still require a restart. `/bind` requires an existing directory path and may normalize YAML formatting while preserving common comments.
 
