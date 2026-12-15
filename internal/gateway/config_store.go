@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -28,7 +28,6 @@ type ConfigStore struct {
 	warnings             []string
 	fallbackWarnings     []string
 	duplicateKeyWarnings []string
-	permissionWarning    string
 	snapshot             atomic.Pointer[config.Config]
 	faulted              atomic.Bool
 	closing              atomic.Bool
@@ -47,9 +46,17 @@ func NewConfigStore(path string) (*ConfigStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open configuration %s: %w", path, err)
+	}
+	defer file.Close()
+	if err = checkConfigPermissions(file); err != nil {
+		return nil, fmt.Errorf("configuration %s: %w", path, err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read configuration %s: %w", path, err)
 	}
 	cfg, doc, duplicateKeyWarnings, err := config.ParseDocument(data)
 	if err != nil {
@@ -59,13 +66,6 @@ func NewConfigStore(path string) (*ConfigStore, error) {
 		return nil, err
 	}
 	s := &ConfigStore{path: path, lastBytes: data, warnings: config.UnsupportedConfigFields(doc), fallbackWarnings: cfg.IdleTimeoutWarnings(), duplicateKeyWarnings: duplicateKeyWarnings, fatal: make(chan struct{}), writer: defaultConfigWriteOps()}
-	if runtime.GOOS != "windows" {
-		if info, err := os.Stat(path); err != nil {
-			s.permissionWarning = fmt.Sprintf("cannot check permissions: %v", err)
-		} else if mode := info.Mode().Perm(); mode&0o066 != 0 {
-			s.permissionWarning = fmt.Sprintf("permissions %04o allow group or other users to read or write the file; use chmod 600", mode)
-		}
-	}
 	s.snapshot.Store(cfg)
 	return s, nil
 }
@@ -77,9 +77,6 @@ func (s *ConfigStore) Fatal() <-chan struct{}   { return s.fatal }
 // before a rewrite silently drops the offending lines.
 func storeWarningMessages(s *ConfigStore) []string {
 	messages := make([]string, 0, len(s.duplicateKeyWarnings)+len(s.warnings)+len(s.fallbackWarnings))
-	if s.permissionWarning != "" {
-		messages = append(messages, fmt.Sprintf("config %s: %s", s.path, s.permissionWarning))
-	}
 	for _, warning := range s.duplicateKeyWarnings {
 		messages = append(messages, fmt.Sprintf("config %s: duplicate key ignored: %s", s.path, warning))
 	}

@@ -67,7 +67,7 @@ func TestWechatAdapterReloginAndPersistence(t *testing.T) {
 		var cancel context.CancelFunc
 		var serverURL string
 		var getUpdates, getQR, getStatus int
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.Contains(r.URL.Path, "getupdates"):
 				getUpdates++
@@ -92,6 +92,7 @@ func TestWechatAdapterReloginAndPersistence(t *testing.T) {
 
 		a := newTestWechatAdapter(t)
 		a.SetBaseURLForTest(ts.URL)
+		a.SetTransportForTest(ts.Client().Transport)
 		service, _, _, _ := ingressTestService(t)
 		a.SetHostForTest(service.router)
 		a.StoreTokenForTest(&wechat.TokenData{Token: "old-tok", BaseURL: ts.URL, AccountID: "bot", UserID: "old-user", SavedAt: "old"})

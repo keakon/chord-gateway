@@ -55,6 +55,10 @@ func writeConfigDurable(ctx context.Context, path string, data []byte, beforeRep
 	if err = protectConfigTemporary(f, path, info.Mode()); err != nil {
 		return before, err
 	}
+	// Apply the startup rules before secrets reach the file that will replace the config.
+	if err = checkConfigPermissions(f); err != nil {
+		return before, fmt.Errorf("configuration temporary file: %w", err)
+	}
 	n, err := ops.write(f, data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite

@@ -3,7 +3,6 @@ package config
 
 import (
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -483,11 +482,10 @@ func ParseWechatBaseURL(raw string) (*url.URL, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
 		return nil, fmt.Errorf("invalid WeChat API base URL")
 	}
-	host := u.Hostname()
-	if u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
+	if u.Scheme == "https" {
 		return u, nil
 	}
-	return nil, fmt.Errorf("WeChat API requires HTTPS except on loopback")
+	return nil, fmt.Errorf("WeChat API requires HTTPS")
 }
 
 // Validate checks the configuration for correctness, returning an error
@@ -557,12 +555,8 @@ func (c *Config) Validate() error {
 			return err
 		}
 		if im.Wechat != nil && im.Wechat.BaseURL != "" {
-			u, err := ParseWechatBaseURL(im.Wechat.BaseURL)
-			if err != nil {
+			if _, err := ParseWechatBaseURL(im.Wechat.BaseURL); err != nil {
 				return fmt.Errorf("ims.wechat.base_url: %w", err)
-			}
-			if u.Scheme == "http" && c.EffectiveProxyURL(*im) != "" {
-				return fmt.Errorf("ims.wechat.base_url: loopback HTTP requires a direct connection without proxy_url")
 			}
 		}
 		if err := ValidateProxyURL("ims."+typ+".proxy_url", im.ProxyURLValue()); err != nil {

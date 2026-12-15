@@ -132,7 +132,7 @@ func TestWechatAdapterTrustedLoginBaseURL(t *testing.T) {
 		{name: "missing host rejected", raw: "https:///path", wantErr: true},
 		{name: "unconfigured HTTP rejected", raw: "http://api.example.com", wantErr: true},
 		{name: "explicit remote HTTP rejected", configured: "http://api.example.com", raw: "http://api.example.com", wantErr: true},
-		{name: "explicit loopback HTTP", configured: "http://[::1]:8080", raw: "http://[::1]:8080", want: "http://[::1]:8080"},
+		{name: "explicit loopback HTTP rejected", configured: "http://[::1]:8080", raw: "http://[::1]:8080", wantErr: true},
 		{name: "implicit loopback HTTP rejected", raw: "http://127.0.0.1", wantErr: true},
 		{name: "configured scheme mismatch rejected", configured: "https://api.example.com", raw: "http://api.example.com", wantErr: true},
 		{name: "configured host mismatch rejected", configured: "https://api.example.com", raw: "https://evil.example.com", wantErr: true},

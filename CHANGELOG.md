@@ -20,8 +20,6 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 
 ### Changed
 
-- Remote WeChat endpoints configured with `ims.wechat.base_url` now require HTTPS. The gateway no longer follows redirects to HTTP. For local testing, HTTP requires an explicit loopback address and a direct connection.
-- On Unix, the gateway warns at startup if the config file grants group or other users read or write access. The warning leaves file permissions unchanged.
 - `/takeover` now continues running agents after the target confirms activation. The source saves replies and finishes their tool calls before releasing the session; agents already waiting or stopped keep their state.
 - WeChat text output now goes through the shared bounded text sender used by the other platforms. Every send is capped as a whole — 15 seconds for flow replies, 5 minutes for ordinary task output, whichever of that budget and the caller's deadline expires first — instead of letting each 2,048-character segment run on its own. Outputs are additionally capped at 64 KiB and 32 segments with a truncation notice pointing to the original Chord session; a failed segment stops the remaining ones without retrying (unconfirmed outcomes stay unconfirmed), and `/status` reports the last partial send's failure category and accepted segment count.
 - Pairing, binding and other control-flow replies on Feishu, Telegram, Discord and Slack now use the 15-second send budget that WeCom and DingTalk already applied, reduced from 5 minutes. If a platform stops accepting messages, these replies fail within that budget. Ordinary task output keeps its 5-minute budget.
@@ -46,6 +44,8 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 
 ### Breaking changes
 
+- WeChat endpoints configured with `ims.wechat.base_url` now require HTTPS, including loopback addresses, because the bot token is sent as a bearer token. Startup rejects an HTTP `base_url`; serve local test endpoints over HTTPS with a certificate the host trusts. The gateway no longer follows redirects to HTTP.
+- The gateway refuses to start when the config file grants group or other users read or write access. On Unix, the file must be owned by the running account or root; restrict it with `chmod 600`. On macOS, it also rejects files with extended ACL entries; remove them with `chmod -N`. Volumes without ACL support, such as exFAT, use only the owner and mode checks. On Windows, it rejects DACLs that grant access outside the running account, SYSTEM, and Administrators. Config writes such as `/bind` keep these restrictions, including on macOS when the directory has inheritable ACL entries.
 - Session takeover requires a Chord build that supports checkpoint confirmation. Resolve pending transfers before upgrading Chord and the gateway together, and restart any old Chord processes before transferring a session.
 - Removed `/queue pause` and `/queue resume` to match Chord, which no longer has a queue gate to pause. `/queue` and `/status` no longer show a gate mode (previously `unknown gate` against current Chord). Instead, `/queue` marks each after-completion input whose last task failed, was cancelled, or ended with an unknown outcome; it runs after the next task you send completes. `/queue clear` is unchanged.
 

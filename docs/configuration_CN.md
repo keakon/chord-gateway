@@ -70,7 +70,7 @@ workspaces:
 
 说明：
 
-- `base_url` 请使用 HTTPS。本地测试时，只有显式指定 `localhost` 或回环 IP，且全局和微信均未设置 `proxy_url`，才能使用 HTTP。地址中不能包含用户凭据、查询参数或片段。网关不会跟随指向 HTTP 的重定向。
+- `base_url` 和登录返回的地址都必须使用 HTTPS。即使是回环地址，也会拒绝 HTTP，因为机器人 token 会作为 bearer token 发送。地址中不能包含用户凭据、查询参数或片段。网关不会跟随指向 HTTP 的重定向。
 - 未设置 `base_url` 时，登录返回的地址和 token 文件中保存的地址都必须使用 HTTPS。如果保存的地址未通过校验，请重新扫码登录。
 - 二维码登录接口要求 `bot_type=3`。
 - gateway 已将这个固定协议常量硬编码，不再暴露为配置项。
@@ -267,7 +267,7 @@ gateway 使用“IM 自带路由”模型：
 - 默认日志文件为 `<state_dir>/gateway.log`；达到 10 MiB 后轮转，保留 3 个备份，轮转后的日志不会 gzip 压缩。
 - `session_pins_file`、`ims.wechat.token_path`、`chord_path`、`chord_state_dir` 和 `workspaces.<id>.path` 支持 `~` 展开。
 - gateway 不会监听外部配置文件变更；配置只在启动时加载。
-- 在 Unix 上，如果同组用户或其他用户有权读取或写入配置文件，网关会告警并继续启动，保留原权限。可用 `chmod 600 config.yaml` 将读写权限限制给文件所有者，请将文件名替换为实际配置路径。
+- 如果同组用户或其他用户有权读取或写入配置文件，网关会拒绝启动。在 Unix 上，文件必须由当前运行账号或 root 所有；如有需要，先将文件所有者设为运行 gateway 的账号，再用 `chmod 600 config.yaml` 限制访问，请将文件名替换为实际配置路径。macOS 还会拒绝扩展 ACL，可用 `chmod -N config.yaml` 移除，请将文件名替换为实际配置路径；exFAT 等不支持 ACL 的卷只检查所有者和权限位，配置写回时会移除新文件从目录继承的 ACL。在 Windows 上，文件必须由当前运行账号、SYSTEM 或 Administrators 拥有，DACL 也只能向这些主体授予访问权限。
 - 配置中不支持或已移除的 YAML 字段（包括通过锚点和合并继承的字段）会带源字段行号记录到 gateway 日志并被忽略；文件其余部分仍会正常加载。
 - `/bind` 在 YAML 持久写回后更新对应平台的 owner 和 `chat_bindings`，本机 `pairing reset --platform <platform>` 则清除该平台身份和绑定；其他配置变更仍需要重启。`/bind` 要求路径是已存在的目录，并可能在保留常见注释的同时规范化 YAML 格式。
 

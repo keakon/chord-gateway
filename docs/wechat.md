@@ -67,7 +67,7 @@ Each chat requires explicit binding; see [pairing](./pairing.md).
 3. Open that link and scan the QR code with WeChat.
 4. After login, pair in a private bot chat with `/bind "<directory>" <pairing_code>`, using the terminal code and an existing directory. Then send `/status`.
 
-The QR-login window lasts 5 minutes. If the printed code expires before you scan it, the gateway requests a new one automatically (up to three refreshes) and prints a replacement URL. The endpoint returned by login must match `ims.wechat.base_url`; a different scheme or host is rejected.
+The QR-login window lasts 5 minutes. If the printed code expires before you scan it, the gateway requests a new one automatically (up to three refreshes) and prints a replacement URL. The configured and login-returned endpoints must use HTTPS; loopback HTTP is rejected because the bot token is sent as a bearer token. The endpoint returned by login must match `ims.wechat.base_url`; a different scheme or host is rejected.
 
 Run `/status` to verify the connection. Confirm that:
 
