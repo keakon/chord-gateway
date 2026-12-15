@@ -122,25 +122,3 @@ func (m *MultiAdapter) FindAdapterByType(adapterType string) im.IMAdapter {
 	}
 	return nil
 }
-
-// BroadcastTextExcept sends a text message through all adapters EXCEPT
-// the one of the given type. Used for cross-IM notifications.
-func (m *MultiAdapter) BroadcastTextExcept(excludeType string, chatIDs map[string]string, text string) {
-	excludeType = config.NormalizeIMType(excludeType)
-	for _, a := range m.adapters {
-		if a.Type() == excludeType {
-			continue
-		}
-		chatID := chatIDs[a.Type()]
-		if chatID == "" && m.router != nil {
-			chatID = m.router.chatIDForAdapter(a.Type())
-		}
-		if chatID == "" {
-			log.Debugf("no chatID for adapter, skipping broadcast type=%v", a.Type())
-			continue
-		}
-		if err := a.SendText(chatID, text); err != nil {
-			log.Errorf("broadcast send failed type=%v chatID=%v error=%v", a.Type(), chatID, err)
-		}
-	}
-}

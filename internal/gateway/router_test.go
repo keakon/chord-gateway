@@ -1560,22 +1560,6 @@ func TestChatIDLookupHelpers(t *testing.T) {
 		},
 	}
 
-	chatIDs := r.chatIDsForWorkspace("ws1")
-	if got := chatIDs["wechat"]; got != "wechat-chat" {
-		t.Fatalf("wechat chatID = %q", got)
-	}
-	if got := chatIDs["feishu"]; got != "feishu-tracked" {
-		t.Fatalf("feishu chatID = %q", got)
-	}
-	if got := r.chatIDForAdapter("wechat"); got != "wechat-chat" {
-		t.Fatalf("chatIDForAdapter wechat = %q", got)
-	}
-	if got := r.chatIDForAdapter("weixin"); got != "" {
-		t.Fatalf("chatIDForAdapter weixin = %q", got)
-	}
-	if got := r.chatIDForAdapter("lark"); got != "" {
-		t.Fatalf("chatIDForAdapter lark = %q", got)
-	}
 	if got := r.adapterTypeForChatID("wechat-chat"); got != "wechat" {
 		t.Fatalf("adapterTypeForChatID tracked wechat = %q", got)
 	}
@@ -1724,56 +1708,81 @@ func TestSendTextHelper(t *testing.T) {
 
 }
 
-func BenchmarkNotificationRouterSnapshotLastKeyChatIDParallel(b *testing.B) {
-	r := &NotificationRouter{lastKeyChatID: make(map[string]string, 64)}
-	for i := range 64 {
-		key := (processKey{workspaceID: "ws", imType: "wechat", chatID: fmt.Sprintf("chat-%d", i)}).String()
-		r.lastKeyChatID[key] = fmt.Sprintf("chat-%d", i)
+func TestNotificationRouterBindingLookupConcurrentReadWrite(t *testing.T) {
+	r := &NotificationRouter{
+		mgr: newTestChordManager(&config.Config{
+			IMs:        []config.IMAdapterConfig{{Feishu: &config.FeishuConfig{ChatBindings: map[string]string{"feishu-config": "ws1"}}}},
+			Workspaces: []config.Workspace{{ID: "ws1"}, {ID: "ws2"}},
+		}),
+		lastKeyChatID: make(map[string]string),
 	}
-	_ = r.snapshotLastKeyChatID()
-	b.ReportAllocs()
-	b.RunParallel(func(pb *testing.PB) {
-		for pb.Next() {
-			_ = r.snapshotLastKeyChatID()
-		}
-	})
-}
+	initialKey := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat-initial"}).String()
+	r.recordChatID(initialKey, "chat-initial")
 
-func TestNotificationRouterBindingSnapshotIsCopyOnWrite(t *testing.T) {
-	r := &NotificationRouter{lastKeyChatID: make(map[string]string)}
-	r.recordChatID("key-1", "chat-1")
-	before := r.snapshotLastKeyChatID()
-	r.recordChatID("key-2", "chat-2")
-	after := r.snapshotLastKeyChatID()
-
-	if _, ok := before["key-2"]; ok {
-		t.Fatal("previous snapshot changed after a later binding update")
+	writerKeys := []string{
+		(processKey{workspaceID: "ws2", imType: "wechat", chatID: "chat-0"}).String(),
+		(processKey{workspaceID: "ws2", imType: "wechat", chatID: "chat-1"}).String(),
+		(processKey{workspaceID: "ws2", imType: "wechat", chatID: "chat-2"}).String(),
 	}
-	if got := after["key-1"]; got != "chat-1" {
-		t.Fatalf("existing binding = %q, want chat-1", got)
-	}
-	if got := after["key-2"]; got != "chat-2" {
-		t.Fatalf("new binding = %q, want chat-2", got)
-	}
-}
-
-func TestNotificationRouterBindingSnapshotConcurrentReadWrite(t *testing.T) {
-	r := &NotificationRouter{lastKeyChatID: make(map[string]string)}
-	r.recordChatID("initial", "chat")
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			for range 100 {
-				_ = r.snapshotLastKeyChatID()["initial"]
+	writerChatIDs := []string{"chat-0", "chat-1", "chat-2"}
+	writerStarted := make(chan struct{})
+	stopWriter := make(chan struct{})
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		r.recordChatID(writerKeys[0], writerChatIDs[0])
+		close(writerStarted)
+		for i := 1; ; i++ {
+			select {
+			case <-stopWriter:
+				return
+			default:
 			}
-		})
+			index := i % len(writerKeys)
+			r.recordChatID(writerKeys[index], writerChatIDs[index])
+		}
+	}()
+	<-writerStarted
+
+	var readerWG sync.WaitGroup
+	failures := make(chan string, 1)
+	reportFailure := func(format string, args ...any) {
+		select {
+		case failures <- fmt.Sprintf(format, args...):
+		default:
+		}
 	}
-	for i := range 100 {
-		r.recordChatID(fmt.Sprintf("key-%d", i), fmt.Sprintf("chat-%d", i))
+	for range 8 {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for range 100 {
+				if got := r.adapterTypeForChatID("chat-initial"); got != "wechat" {
+					reportFailure("adapterTypeForChatID tracked chat = %q, want wechat", got)
+					return
+				}
+				if got := r.adapterTypeForChatID("feishu-config"); got != "feishu" {
+					reportFailure("adapterTypeForChatID config chat = %q, want feishu", got)
+					return
+				}
+			}
+		}()
 	}
-	wg.Wait()
-	if got := len(r.snapshotLastKeyChatID()); got != 101 {
-		t.Fatalf("snapshot size = %d, want 101", got)
+	readerWG.Wait()
+	close(stopWriter)
+	writerWG.Wait()
+
+	select {
+	case failure := <-failures:
+		t.Fatal(failure)
+	default:
+	}
+	if got := r.adapterTypeForChatID("chat-initial"); got != "wechat" {
+		t.Fatalf("final adapterTypeForChatID tracked chat = %q, want wechat", got)
+	}
+	if got := r.adapterTypeForChatID("chat-0"); got != "wechat" {
+		t.Fatalf("adapterTypeForChatID written chat = %q, want wechat", got)
 	}
 }
 

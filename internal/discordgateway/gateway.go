@@ -118,12 +118,6 @@ type Gateway interface {
 	// Generation identifies the current connection attempt.
 	Generation() uint64
 
-	// ShardID returns the shard ID that this Gateway is configured to use.
-	ShardID() int
-
-	// ShardCount returns the total number of shards that this Gateway is configured to use.
-	ShardCount() int
-
 	// SessionID returns the session ID that is used by this Gateway.
 	// This may be nil if the Gateway was never connected to Discord, was gracefully closed with websocket.CloseNormalClosure or websocket.CloseGoingAway.
 	SessionID() *string
@@ -215,8 +209,6 @@ func copyPtr[T any](v *T) *T {
 	n := *v
 	return &n
 }
-func (g *gatewayImpl) ShardID() int     { return g.config.ShardID }
-func (g *gatewayImpl) ShardCount() int  { return g.config.ShardCount }
 func (g *gatewayImpl) Intents() Intents { return g.config.Intents }
 func (g *gatewayImpl) SessionID() *string {
 	g.mu.Lock()
@@ -688,7 +680,7 @@ func (g *gatewayImpl) listen(ctx context.Context, conn transport, generation uin
 				g.transition(StatusIdentifying, generation)
 				op = OpcodeIdentify
 				data = MessageDataIdentify{Token: g.token, Properties: IdentifyCommandDataProperties{OS: g.config.OS, Browser: g.config.Browser, Device: g.config.Device},
-					LargeThreshold: g.config.LargeThreshold, Intents: g.config.Intents, Presence: g.Presence(), Shard: &[2]int{g.ShardID(), g.ShardCount()}}
+					LargeThreshold: g.config.LargeThreshold, Intents: g.config.Intents, Presence: g.Presence(), Shard: &[2]int{0, 1}}
 			}
 			if op == OpcodeIdentify {
 				g.lastIdentify = time.Now()

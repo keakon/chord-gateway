@@ -18,22 +18,23 @@ func TestAdmittedWorkSurvivesTemporaryDisconnect(t *testing.T) {
 	writer := &captureWriteCloser{}
 	r.mgr.procs[key] = &ChordProcess{stdin: writer, bindingInstanceID: "runtime"}
 	msg.Text, msg.MessageID = "accepted input", "accepted-before-disconnect"
-	admitted, ok := admittedMessage(r, msg)
+	ticket, ok := r.admission.Authorize(msg)
 	if !ok {
 		t.Fatal("owner input denied")
 	}
+	msg.SetAdmissionTicket(&ticket)
 	target, ok := r.targetForKey(key)
 	if !ok {
 		t.Fatal("missing target")
 	}
 	r.admission.pairing.PlatformUnavailable("wechat")
-	if _, ok := admittedMessage(r, msg); ok {
+	if _, ok := r.admission.Authorize(msg); ok {
 		t.Fatal("new input admitted while disconnected")
 	}
-	if !r.admission.Valid(*admitted.AdmissionTicket()) {
+	if !r.admission.Valid(ticket) {
 		t.Fatal("accepted input lost on disconnect")
 	}
-	r.dispatchPaired(admitted)
+	r.dispatchPaired(msg)
 	r.HandleChordEvent(key, "assistant_message", ControlState{LastAssistantText: "final result"})
 	r.Close()
 	adapter.mu.Lock()
@@ -45,13 +46,13 @@ func TestAdmittedWorkSurvivesTemporaryDisconnect(t *testing.T) {
 	if err := r.admission.pairing.PlatformReady("wechat", "bot"); err != nil {
 		t.Fatal(err)
 	}
-	if !r.admission.Valid(*admitted.AdmissionTicket()) || !r.validTarget(target) {
+	if !r.admission.Valid(ticket) || !r.validTarget(target) {
 		t.Fatal("reconnect revoked original identity")
 	}
 	if err := r.admission.pairing.PlatformReady("wechat", "replacement-bot"); err == nil {
 		t.Fatal("account replacement allowed")
 	}
-	if r.admission.Valid(*admitted.AdmissionTicket()) || r.validTarget(target) {
+	if r.admission.Valid(ticket) || r.validTarget(target) {
 		t.Fatal("old work survived account change")
 	}
 }

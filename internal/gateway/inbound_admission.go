@@ -184,15 +184,3 @@ func (a *Admission) Valid(t im.AdmissionTicket) bool {
 	_, generation, phase := t.Gate.Snapshot()
 	return t.Kind != "paired_task" || (generation == t.BindingGeneration && phase == "active")
 }
-
-func admittedMessage(router im.MessageRouter, msg im.IncomingMessage) (im.IncomingMessage, bool) {
-	if r, ok := router.(*NotificationRouter); ok && r.admission != nil {
-		ticket, allowed := r.admission.Authorize(msg)
-		if !allowed {
-			return msg, false
-		}
-		msg.SetAdmissionTicket(&ticket)
-		return msg, true
-	}
-	return msg, false
-}

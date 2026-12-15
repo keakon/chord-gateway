@@ -610,17 +610,6 @@ func TestDingtalkStreamOversizedFrameReconnects(t *testing.T) {
 	WaitTestForTest(t, done)
 }
 
-func TestDingtalkStreamBackoffBounds(t *testing.T) {
-	for attempt, base := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
-		for range 20 {
-			delay := dingtalkStreamBackoff(attempt)
-			if delay < base*8/10 || delay > base*12/10 {
-				t.Fatalf("attempt %d delay %v", attempt, delay)
-			}
-		}
-	}
-}
-
 // This connection preserves the real HTTP upgrade, then models a saturated TCP
 // send buffer. The test controls deadline expiry and Close independently, so it
 // verifies both exit paths without relying on host socket buffer sizes or sleeps.

@@ -86,7 +86,7 @@ func newDingtalkStreamWithProxy(api *dingtalkAPI, callbacks dingtalkStreamCallba
 		pongTimeout:    dingtalkStreamPongTimeout,
 		writeTimeout:   5 * time.Second,
 		stableAfter:    60 * time.Second,
-		backoff:        dingtalkStreamBackoff,
+		backoff:        im.ReconnectBackoff,
 	}
 }
 
@@ -237,8 +237,6 @@ func dingtalkStreamURL(endpoint, ticket string, allowInsecure bool) (string, err
 	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
-
-func dingtalkStreamBackoff(attempt int) time.Duration { return im.ReconnectBackoff(attempt) }
 
 type dingtalkStreamWrite struct {
 	kind    int

@@ -139,25 +139,6 @@ func TestMultiAdapter_StartLoginWithoutWechat(t *testing.T) {
 	}
 }
 
-func TestMultiAdapter_BroadcastTextExcept(t *testing.T) {
-	wechat := &stubIMAdapter{typ: "wechat"}
-	feishu := &stubIMAdapter{typ: "feishu"}
-	console := &stubIMAdapter{typ: "console"}
-	r := &NotificationRouter{mgr: newTestChordManager(&config.Config{IMs: []config.IMAdapterConfig{{Feishu: &config.FeishuConfig{ChatBindings: map[string]string{"feishu-fallback": "ws1"}}}}, Workspaces: []config.Workspace{{ID: "ws1", Path: "/tmp/ws1"}}}), lastKeyChatID: map[string]string{(processKey{workspaceID: "ws1", imType: "wechat", chatID: "wechat-chat"}).String(): "wechat-chat"}}
-	m := &MultiAdapter{adapters: []im.IMAdapter{wechat, feishu, console}, router: r}
-
-	m.BroadcastTextExcept("wechat", map[string]string{"feishu": "feishu-direct"}, "cross notify")
-	if len(wechat.sentMessages()) != 0 {
-		t.Fatalf("excluded adapter should not receive messages: %v", wechat.sentMessages())
-	}
-	if got := feishu.lastMessage().chatID; got != "feishu-direct" {
-		t.Fatalf("feishu chatID = %q", got)
-	}
-	if len(console.sentMessages()) != 0 {
-		t.Fatalf("console should be skipped without chatID: %v", console.sentMessages())
-	}
-}
-
 func TestNewMultiAdapter_ErrorsForUnsupportedAdapter(t *testing.T) {
 	cfg := &config.Config{IMs: []config.IMAdapterConfig{{}}}
 	_, err := NewMultiAdapter(cfg, testPaths(t), nil)

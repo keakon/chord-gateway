@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/keakon/golog/log"
@@ -37,17 +35,16 @@ type NotificationRouter struct {
 	questionReceiptMu sync.Mutex // serializes durable Question receipt settlement
 
 	// Per-binding chatID tracking: key -> chatID.
-	lastKeyChatID         map[string]string
-	lastKeyChatIDSnapshot atomic.Pointer[map[string]string]
-	reminders             map[string]*time.Timer
-	expiredPending        map[string]expiredPendingState
-	shownQuestions        map[string]map[string]bool
-	deliveredPrompts      map[string]deliveredPrompt
-	questionOperations    map[string]pendingQuestionOperation
-	cardHandles           map[string]cardHandleEntry
-	transferNotices       map[string]transferNotice
-	queueViews            map[string]queueView
-	outbound              *outboundDispatcher
+	lastKeyChatID      map[string]string
+	reminders          map[string]*time.Timer
+	expiredPending     map[string]expiredPendingState
+	shownQuestions     map[string]map[string]bool
+	deliveredPrompts   map[string]deliveredPrompt
+	questionOperations map[string]pendingQuestionOperation
+	cardHandles        map[string]cardHandleEntry
+	transferNotices    map[string]transferNotice
+	queueViews         map[string]queueView
+	outbound           *outboundDispatcher
 }
 
 // cardHandleEntry is a recorded interactive card handle together with the time
@@ -128,7 +125,6 @@ func (r *NotificationRouter) recordChatID(key, chatID string) {
 		r.lastKeyChatID = make(map[string]string)
 	}
 	r.lastKeyChatID[key] = chatID
-	r.publishLastKeyChatIDLocked()
 	r.mu.Unlock()
 }
 
@@ -249,29 +245,6 @@ func (r *NotificationRouter) expiredPendingTTL() time.Duration {
 		return 30 * time.Minute
 	}
 	return cfg.IdleTimeoutDuration()
-}
-
-func (r *NotificationRouter) snapshotLastKeyChatID() map[string]string {
-	if snapshot := r.lastKeyChatIDSnapshot.Load(); snapshot != nil {
-		return *snapshot
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if snapshot := r.lastKeyChatIDSnapshot.Load(); snapshot != nil {
-		return *snapshot
-	}
-	r.publishLastKeyChatIDLocked()
-	return *r.lastKeyChatIDSnapshot.Load()
-}
-
-// publishLastKeyChatIDLocked publishes an immutable binding map for lock-free
-// readers. Caller must hold r.mu and must not mutate the published clone.
-func (r *NotificationRouter) publishLastKeyChatIDLocked() {
-	snapshot := maps.Clone(r.lastKeyChatID)
-	if snapshot == nil {
-		snapshot = make(map[string]string)
-	}
-	r.lastKeyChatIDSnapshot.Store(&snapshot)
 }
 
 // findFeishuCardAdapter resolves the feishu adapter's interactive-card
@@ -818,61 +791,22 @@ func (r *NotificationRouter) resolveQuestionCard(target im.DeliveryTarget, state
 	return r.patchFeishuCardForTargetContext(context.Background(), im.IncomingMessage{IMType: "feishu"}, target, "question", p.RequestID, buildFeishuResolvedCard(title, message, template), true)
 }
 
-// chatIDsForWorkspace returns imType→chatID for all adapters that have a
-// known chatID for this workspace. Used for multi-IM notification routing.
-func (r *NotificationRouter) chatIDsForWorkspace(workspaceID string) map[string]string {
-	result := make(map[string]string)
-	for k, chatID := range r.snapshotLastKeyChatID() {
-		w, imType, _ := parseProcessKey(k)
-		if w != workspaceID {
-			continue
-		}
-		if chatID != "" {
-			result[imType] = chatID
-		}
-	}
-	// Fill in missing IDs from Feishu chat bindings.
-	cfg := r.getConfig()
-	if cfg != nil {
-		if imCfg := cfg.IMConfigByType("feishu"); imCfg != nil && imCfg.Feishu != nil {
-			for chatID, boundWorkspaceID := range imCfg.Feishu.ChatBindings {
-				if boundWorkspaceID == workspaceID {
-					if _, has := result["feishu"]; !has {
-						result["feishu"] = chatID
-					}
-				}
-			}
-		}
-	}
-	return result
-}
-
-// chatIDForAdapter returns the most suitable chatID for a specific adapter type.
-func (r *NotificationRouter) chatIDForAdapter(adapterType string) string {
-	adapterType = config.NormalizeIMType(adapterType)
-	cfg := r.getConfig()
-	if cfg == nil {
-		return ""
-	}
-	for i := range cfg.Workspaces {
-		chatIDs := r.chatIDsForWorkspace(cfg.Workspaces[i].ID)
-		if chatID := chatIDs[adapterType]; chatID != "" {
-			return chatID
-		}
-	}
-	return ""
-}
-
 // adapterTypeForChatID returns the adapter type associated with a known chatID.
 func (r *NotificationRouter) adapterTypeForChatID(chatID string) string {
-	for k, knownChatID := range r.snapshotLastKeyChatID() {
+	var imType string
+	r.mu.RLock()
+	for k, knownChatID := range r.lastKeyChatID {
 		if knownChatID != chatID {
 			continue
 		}
-		_, imType, _ := parseProcessKey(k)
+		_, imType, _ = parseProcessKey(k)
 		if imType != "" {
-			return imType
+			break
 		}
+	}
+	r.mu.RUnlock()
+	if imType != "" {
+		return imType
 	}
 	cfg := r.getConfig()
 	if cfg != nil {
