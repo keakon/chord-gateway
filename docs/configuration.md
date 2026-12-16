@@ -70,7 +70,7 @@ Task guide: [WeChat iLink guide](./wechat.md)
 
 Notes:
 
-- `base_url` and the endpoint returned by login must use HTTPS. HTTP is rejected even for loopback addresses because the bot token is sent as a bearer token. Omit credentials, query strings and fragments. The gateway stops at redirects to HTTP.
+- `base_url` and the endpoint returned by login must use HTTPS. HTTP is rejected even for loopback addresses because the bot token is sent as a bearer token. Omit credentials, query strings and fragments. The WeChat HTTP client does not follow any API redirect, including HTTPS-to-HTTPS redirects; it returns the redirect response to the caller.
 - If you omit `base_url`, the gateway requires HTTPS for the address returned at login or stored with the token. If the saved address fails this check, scan the QR code again.
 - The QR login API requires `bot_type=3`.
 - The gateway hardcodes that fixed protocol constant and does not expose it in config.

@@ -70,7 +70,7 @@ workspaces:
 
 说明：
 
-- `base_url` 和登录返回的地址都必须使用 HTTPS。即使是回环地址，也会拒绝 HTTP，因为机器人 token 会作为 bearer token 发送。地址中不能包含用户凭据、查询参数或片段。网关不会跟随指向 HTTP 的重定向。
+- `base_url` 和登录返回的地址都必须使用 HTTPS。即使是回环地址，也会拒绝 HTTP，因为机器人 token 会作为 bearer token 发送。地址中不能包含用户凭据、查询参数或片段。微信 HTTP client 不会跟随任何 API 重定向，包括 HTTPS 到 HTTPS 的重定向；会将重定向响应返回给调用方。
 - 未设置 `base_url` 时，登录返回的地址和 token 文件中保存的地址都必须使用 HTTPS。如果保存的地址未通过校验，请重新扫码登录。
 - 二维码登录接口要求 `bot_type=3`。
 - gateway 已将这个固定协议常量硬编码，不再暴露为配置项。

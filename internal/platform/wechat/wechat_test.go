@@ -2,13 +2,17 @@ package wechat
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,28 +160,176 @@ func TestWechatAdapterTrustedLoginBaseURL(t *testing.T) {
 	}
 }
 
-func TestWechatStopsHTTPDowngrade(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("followed redirect to HTTP")
+func TestWechatDoesNotFollowRedirects(t *testing.T) {
+	var mu sync.Mutex
+	var targetHits int
+	var targetAuth string
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		targetHits++
+		targetAuth = r.Header.Get("Authorization")
+		mu.Unlock()
 	}))
 	defer target.Close()
+	targetURL, err := url.Parse(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, targetPort, err := net.SplitHostPort(targetURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetHost := "api.subdomain.example.test:" + targetPort
+	targetURL.Host = targetHost
+	targetAddress := target.Listener.Addr().String()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	// The test deliberately uses a different TLS host; the redirect must be
+	// rejected before this transport needs to validate the target certificate.
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // test-only TLS endpoints
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == targetHost {
+			address = targetAddress
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
 	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		http.Redirect(w, r, targetURL.String(), http.StatusTemporaryRedirect)
 	}))
 	defer source.Close()
+	var httpTargetHits int
+	httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		httpTargetHits++
+		mu.Unlock()
+	}))
+	defer httpTarget.Close()
 	imCfg := config.IMAdapterConfig{Wechat: &config.WechatConfig{BaseURL: source.URL}}
 	a, err := NewWechatAdapter(nil, imCfg, &config.Paths{StateDir: t.TempDir()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.httpClient.Transport = source.Client().Transport
-	resp, err := a.apiGet("test")
-	if err != nil {
-		t.Fatal(err)
+	a.httpClient.Transport = transport
+	a.token.Store(&TokenData{Token: "sample-bearer"})
+
+	tests := []struct {
+		name         string
+		request      func() (*http.Response, error)
+		wantMethod   string
+		wantPath     string
+		wantBody     string
+		wantLocation string
+	}{
+		{
+			name: "GET",
+			request: func() (*http.Response, error) {
+				return a.apiGet("get")
+			},
+			wantMethod:   http.MethodGet,
+			wantPath:     "/get",
+			wantLocation: targetURL.String(),
+		},
+		{
+			name: "POST through shared client",
+			request: func() (*http.Response, error) {
+				return a.apiPost("ilink/bot/getupdates", map[string]string{"kind": "poll"})
+			},
+			wantMethod:   http.MethodPost,
+			wantPath:     "/ilink/bot/getupdates",
+			wantBody:     `{"kind":"poll"}`,
+			wantLocation: targetURL.String(),
+		},
+		{
+			name: "POST through message client",
+			request: func() (*http.Response, error) {
+				return a.apiPost("ilink/bot/sendmessage", map[string]string{"kind": "message"})
+			},
+			wantMethod:   http.MethodPost,
+			wantPath:     "/ilink/bot/sendmessage",
+			wantBody:     `{"kind":"message"}`,
+			wantLocation: targetURL.String(),
+		},
+		{
+			name: "GET to plain HTTP redirect target",
+			request: func() (*http.Response, error) {
+				return a.apiGet("get-http")
+			},
+			wantMethod:   http.MethodGet,
+			wantPath:     "/get-http",
+			wantLocation: httpTarget.URL,
+		},
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Fatalf("expected original redirect response, got HTTP %d", resp.StatusCode)
+	type sourceRequest struct {
+		method string
+		path   string
+		auth   string
+		body   string
+	}
+	var sourceRequests []sourceRequest
+	source.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			t.Errorf("read source request body: %v", readErr)
+		}
+		mu.Lock()
+		sourceRequests = append(sourceRequests, sourceRequest{
+			method: r.Method,
+			path:   r.URL.Path,
+			auth:   r.Header.Get("Authorization"),
+			body:   string(body),
+		})
+		mu.Unlock()
+		location := targetURL.String()
+		if r.URL.Path == "/get-http" {
+			location = httpTarget.URL
+		}
+		http.Redirect(w, r, location, http.StatusTemporaryRedirect)
+	})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := tt.request()
+			if err != nil {
+				t.Fatalf("request error = %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusTemporaryRedirect {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+			}
+			if got := resp.Header.Get("Location"); got != tt.wantLocation {
+				t.Fatalf("location = %q, want %q", got, tt.wantLocation)
+			}
+		})
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if targetHits != 0 || targetAuth != "" {
+		t.Fatalf("redirect target hits=%d authorization=%q, want no target request", targetHits, targetAuth)
+	}
+	if httpTargetHits != 0 {
+		t.Fatalf("plain HTTP redirect target hits=%d, want no target request", httpTargetHits)
+	}
+	if len(sourceRequests) != len(tests) {
+		t.Fatalf("source request count = %d, want %d", len(sourceRequests), len(tests))
+	}
+	for i, tt := range tests {
+		if sourceRequests[i].method != tt.wantMethod {
+			t.Errorf("request %d method = %q, want %q", i, sourceRequests[i].method, tt.wantMethod)
+		}
+		if sourceRequests[i].path != tt.wantPath {
+			t.Errorf("request %d path = %q, want %q", i, sourceRequests[i].path, tt.wantPath)
+		}
+		if sourceRequests[i].auth != "Bearer sample-bearer" {
+			t.Errorf("request %d authorization = %q, want bearer on source", i, sourceRequests[i].auth)
+		}
+		if sourceRequests[i].body != tt.wantBody {
+			t.Errorf("request %d body = %q, want %q", i, sourceRequests[i].body, tt.wantBody)
+		}
 	}
 }
 

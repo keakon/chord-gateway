@@ -67,7 +67,7 @@ idle_timeout: 30m
 3. 打开该链接并用微信扫码。
 4. 登录后，在机器人私聊发送 `/bind "<directory>" <pairing_code>`，使用终端显示的配对码和已存在的目录；再发送 `/status` 验证。
 
-二维码登录窗口为 5 分钟。若打印出的二维码在扫码前过期，gateway 会自动重新获取（最多刷新三次）并打印新的二维码链接。配置地址和登录返回的地址都必须使用 HTTPS；由于机器人 token 会作为 bearer token 发送，回环 HTTP 也会被拒绝。登录返回的端点必须与 `ims.wechat.base_url` 一致；scheme 或 host 不同会被拒绝。
+二维码登录窗口为 5 分钟。若打印出的二维码在扫码前过期，gateway 会自动重新获取（最多刷新三次）并打印新的二维码链接。配置地址和登录返回的地址都必须使用 HTTPS；由于机器人 token 会作为 bearer token 发送，回环 HTTP 也会被拒绝。微信 HTTP client 不会跟随任何 API 重定向，包括 HTTPS 到 HTTPS 的重定向，而是将重定向响应返回给调用方。登录返回的端点必须与 `ims.wechat.base_url` 一致；scheme 或 host 不同会被拒绝。
 
 运行 `/status` 验证接入，确认：
 

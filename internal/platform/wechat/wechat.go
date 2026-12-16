@@ -231,12 +231,8 @@ func NewWechatAdapter(cfg *config.Config, imCfg config.IMAdapterConfig, paths *c
 		httpClient: &http.Client{
 			Timeout:   40 * time.Second,
 			Transport: im.ProxiedTransport(proxyFunc),
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if req.URL.Scheme != "https" || len(via) >= 10 {
-					return http.ErrUseLastResponse
-				}
-				return nil
-			},
+			// Redirects can forward the bot bearer token to another HTTPS host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		proxyFunc: proxyFunc,
 	}
