@@ -66,7 +66,7 @@ func CommandTargetForChat(platform, chat string) CommandTarget {
 // the canonical hyphenated commands. Explicit aliases avoid rewriting arbitrary
 // paths, model commands or args.
 func TelegramCommandAlias(command string, outbound bool) string {
-	for _, canonical := range []string{"/handoff-deny", "/question-interact", "/question-withdraw", "/question-replace"} {
+	for _, canonical := range []string{"/question-interact", "/question-withdraw", "/question-replace"} {
 		alias := strings.ReplaceAll(canonical, "-", "_")
 		if outbound && strings.EqualFold(command, canonical) {
 			return alias

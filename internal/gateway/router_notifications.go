@@ -14,10 +14,6 @@ func (r *NotificationRouter) recordDeliveredPrompt(key, kind string, state Contr
 		if state.PendingConfirm != nil {
 			id = state.PendingConfirm.RequestID
 		}
-	case "handoff_request":
-		if state.PendingHandoff != nil {
-			id = state.PendingHandoff.RequestID
-		}
 	}
 	if id == "" {
 		return
@@ -45,11 +41,6 @@ func (r *NotificationRouter) duplicatePromptNotification(key string, state Contr
 		kind = "confirm_request"
 		if state.PendingConfirm != nil {
 			id = state.PendingConfirm.RequestID
-		}
-	case "Chord: Handoff requires your decision":
-		kind = "handoff_request"
-		if state.PendingHandoff != nil {
-			id = state.PendingHandoff.RequestID
 		}
 	default:
 		return false

@@ -45,7 +45,7 @@ Session pin 默认持久化到 `<state_dir>/session-pins.json`，也可通过 `s
 
 ## IM 命令
 
-Telegram 使用下划线形式的 `/handoff_deny` 和 `/question_interact`、`/question_withdraw`、`/question_replace`。群里再添加 `@YourBotUsername`，按自动生成的提示操作即可，详见 [Telegram 指南](./telegram_CN.md#群聊与-privacy)。
+Telegram 使用下划线形式的 `/question_interact`、`/question_withdraw` 和 `/question_replace`。群里再添加 `@YourBotUsername`，按自动生成的提示操作即可，详见 [Telegram 指南](./telegram_CN.md#群聊与-privacy)。
 
 | 命令 | 说明 |
 |---|---|
@@ -55,8 +55,6 @@ Telegram 使用下划线形式的 `/handoff_deny` 和 `/question_interact`、`/q
 | `/allow [once\|--session\|--project\|--user] [request-id]` | 批准待确认请求；带作用域参数时同时记录 Chord 提供的规则，同类操作不再重复询问 |
 | `/deny [reason]` | 拒绝待确认请求；可选原因会转发给 Chord |
 | `/answer @<id> <text>` | 按 ID 回答或修正问题；唯一待答题可省略 ID |
-| `/handoff <agent> [model_pool]` | 将待处理 Chord handoff 请求的接受结果转发给 Chord；不带参数时由 Chord 使用默认 agent |
-| `/handoff-deny <reason>` | 将待处理 Chord handoff 请求的拒绝结果和原因转发给 Chord |
 | `/role [编号\|角色名]` | 显示当前主角色与可切换角色；不带参数时展示菜单，带编号或角色名时切换到目标角色 |
 | `!<command>` / `！<command>` | 通过绑定工作区向 Chord 发送 `local_shell` 命令，并回传 Chord 返回的 stdout/stderr 结果 |
 | `/todos` | 查看当前 todo 列表 |
@@ -72,7 +70,6 @@ Telegram 使用下划线形式的 `/handoff_deny` 和 `/question_interact`、`/q
 | `/queue clear` | 丢弃已排队的「完成后执行」输入（`clear` 保留普通的下一次请求输入，且不触碰正在运行的工作） |
 | `/queue after <text>` | 排队一段文本，等当前工作全部结束后再执行，而不是作为下一次请求立即开始；不能用此方式排队 `/new` |
 | `/image <reference>` | 按 artifact 引用重新拉取 Chord 仍保存的生成图片 |
-| `/handoff-cancel` | 撤回待处理的 handoff 请求，不记录拒绝原因 |
 | `/sessions` | 列出最近 session |
 | `/login [platform]` | 查看支持登录续期的平台；指定平台时启动续期流程（例如 `/login wechat`） |
 | 其他文本 | 发送新要求给 Chord，待答问题继续保留 |
@@ -156,19 +153,6 @@ IM 无法可靠检测开始输入，因此 gateway 先请求 Chord 停用本题�
 
 在 IM 平台上，针对已过期确认的命令和失效卡片操作会被拒绝，不会作为后续消息转发给 Chord。先查看 `/status`；原操作仍需确认时，请让 Chord 重新发起确认。在 console 中，对过期确认的文本回复会作为后续消息发送，不会被当作批准或拒绝。
 
-## Handoff 请求路由
-
-当 Chord 发送 `handoff_request` 时，gateway 会把 handoff plan、可用 agent 和 model pool 发送到 IM 聊天。gateway 不实现 handoff 本身，只把用户回复路由回 Chord 当前待处理的请求：
-
-- `/handoff`：让 Chord 使用默认 agent 接受。
-- `/handoff <agent>`：选择 Chord 展示的某个 agent。
-- `/handoff <agent> [model_pool]`：同时选择 agent 和 model pool。
-- `/handoff-deny <reason>`：拒绝 handoff 请求，并附带原因。
-
-请按 gateway 消息中展示的名称填写 agent 和 model pool。如果当前没有待处理的 Chord handoff 请求，这些命令只会返回提示，不会启动新的 Chord 动作。
-
-如果 Chord 在未做决策的情况下取消了待处理 handoff（例如该请求被新的请求或会话切换取代），gateway 会发送取消通知并丢弃该请求。之后再用 `/handoff` 或 `/handoff-deny` 会返回同样的「没有待处理 handoff」提示，而不会把回复路由到已取消的请求。
-
 ## MCP 登录与可用状态
 
 `/status` 和 `/mcp status` 展示不可用的 MCP 服务及宿主机登录命令。认证、连接和工具目录分别显示：凭证已保存不代表连接已成功。可见状态变化会以 MCP 通知推送一次，中间操作进度可通过 `/status` 查看。
@@ -177,7 +161,7 @@ IM 无法可靠检测开始输入，因此 gateway 先请求 Chord 停用本题�
 
 ## 角色切换
 
-`/role` 切换主 agent 角色（例如从 `builder` 切到 `planner`），不会新建 session，也不会丢弃当前会话上下文。
+`/role` 将主 agent 切换到另一个已配置的主角色，不会新建 session，也不会丢弃当前会话上下文。
 
 - `/role` 显示当前角色和 Chord 可切换的角色列表。飞书里用交互卡片呈现，每个角色一个按钮；文本平台显示为编号列表。
 - `/role <编号>` 按编号选择角色（选择时会重新拉取最新列表，编号始终对应当前角色）。
@@ -187,11 +171,10 @@ IM 无法可靠检测开始输入，因此 gateway 先请求 Chord 停用本题�
 You: /role
 Gateway: 🎭 Current role: builder
 1. builder (current)
-2. planner
 Reply /role <number> or /role <name> to switch.
 ```
 
-只有 Chord 配置为 main-mode 的角色才会出现在列表里，SubAgent 不会是切换目标。切到当前角色会提示没有变化。如果 Chord 拒绝切换（例如仍有待处理的 handoff 决策），gateway 会原样显示 Chord 的说明。它和 `/handoff` 的区别：handoff 是让另一个角色执行待处理 plan，`/role` 是直接切换当前会话的主角色。
+只有 Chord 配置为 main-mode 的角色才会出现在列表里，SubAgent 不会是切换目标。切到当前角色会提示没有变化。如果 Chord 拒绝切换，gateway 会原样显示 Chord 的说明。
 
 如果切换请求失败或等待响应超时，gateway 会提示结果尚未确认，并尝试更新已点击的飞书卡片，避免停留在 Processing。未收到响应不代表切换一定失败；重试前先发送 `/status` 确认当前角色。飞书卡片点击只在原卡片上更新结果，不再额外发一条聊天消息；文本平台仍会发消息。
 
@@ -272,7 +255,7 @@ gateway 会向活跃 IM 推送重要控制面通知，包括：
 - 上下文压力提示：仅在启用 `event_visibility.context_notice` 时推送
 - 任务长时间仍在处理时，每 5 分钟发送一次提醒
 
-确认或 handoff 的提示成功投递后，只有对应请求的已识别伴随 `notification` 提醒会被去重。即使网关缓存仍保留旧请求，无关告警也会照常送达；提示投递失败时，仍会发送伴随提醒。持久化问题没有伴随的重复提醒，也不会屏蔽通知。本身没有专用提示的提醒（例如 loop 需要用户决策）仍会照常送达。
+确认提示成功投递后，只有对应请求的已识别伴随 `notification` 提醒会被去重。即使网关缓存仍保留旧确认，无关告警也会照常送达；提示投递失败时，仍会发送伴随提醒。持久化问题没有伴随的重复提醒，也不会屏蔽通知。本身没有专用提示的提醒（例如 loop 需要用户决策）仍会照常送达。
 
 长时间提醒不会直接暴露 `connecting` 这类低层 phase，但会显示已运行的 turn 时长、粗粒度阶段，以及 turn 开始以来观察到的工具与重试次数。只要有新的用户可见输出，下一次 5 分钟提醒窗口就会重新计时。例如：
 
@@ -282,7 +265,7 @@ gateway 会向活跃 IM 推送重要控制面通知，包括：
 
 重试数统计 Chord 在该 turn 内宣告的每次重试决策（包括回退切换），是压力信号而非精确的失败次数。内部事件数目前来自 gateway 已跟踪的进展事件，例如 `todos`；每次用户可见输出或提醒后会重置。启用 `event_visibility.todos` 后，每个 `todos` 事件都会以完整的当前 todo 列表推送，不做去重。
 
-完成通知也会附带刚结束 turn 的紧凑摘要：时长、主 agent 与 SubAgent 报告的工具调用数、以及观察到的重试次数，例如 `✅ Chord: Ready for input (1m42s · 12 tools)`；`⏳ Chord: Ready for input; background jobs still running: N` 变体同样会附加该摘要。同一会话内的确认、交接和取消操作会保留当前工作周期内已经累计的进度。空闲时请求取消不会启动工作周期或提醒。本地 shell 的结果不会重置 agent 进度；若 agent 空闲时仍有 shell 命令未返回，完成通知会显示其数量，并继续 shell 提醒。
+完成通知也会附带刚结束 turn 的紧凑摘要：时长、主 agent 与 SubAgent 报告的工具调用数、以及观察到的重试次数，例如 `✅ Chord: Ready for input (1m42s · 12 tools)`；`⏳ Chord: Ready for input; background jobs still running: N` 变体同样会附加该摘要。同一会话内的确认和取消操作会保留当前工作周期内已经累计的进度。空闲时请求取消不会启动工作周期或提醒。本地 shell 的结果不会重置 agent 进度；若 agent 空闲时仍有 shell 命令未返回，完成通知会显示其数量，并继续 shell 提醒。
 
 可选的低层事件由 `event_visibility` 控制。详见 [event-visibility_CN.md](./event-visibility_CN.md)。
 

@@ -220,114 +220,6 @@ func TestHandleIncomingMessageUsesInternalAction(t *testing.T) {
 	}
 }
 
-func TestHandleHandoffCommand(t *testing.T) {
-	ws := &config.Workspace{ID: "ws1", Path: t.TempDir()}
-	key := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat-1"}).String()
-
-	t.Run("accept with agent and pool", func(t *testing.T) {
-		mgr := newTestChordManager(&config.Config{Workspaces: []config.Workspace{*ws}})
-		sender := &stubIMAdapter{typ: "wechat"}
-		r := NewNotificationRouter(mgr)
-		r.SetAdapter(sender)
-		stdin := &captureWriteCloser{}
-		proc := &ChordProcess{key: key, workspaceID: "ws1", stdin: stdin}
-		proc.state.PendingHandoff = &HandoffPayload{RequestID: "handoff-1", Agents: []HandoffAgentOption{{Name: "builder", Default: true}}}
-		attachQuestionTestReceipts(proc)
-		mgr.procs[key] = proc
-		defer r.stopReminder(key)
-
-		r.handleHandoffCommand(ws, "chat-1", im.IMCommand{Type: "handoff", Action: "accept", Agent: "reviewer", Pool: "fast"}, key, proc)
-
-		var sent map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimSpace(stdin.String())), &sent); err != nil {
-			t.Fatalf("handoff command JSON = %q: %v", stdin.String(), err)
-		}
-		if sent["type"] != "handoff" || sent["request_id"] != "handoff-1" || sent["action"] != "accept" || sent["agent"] != "reviewer" || sent["pool"] != "fast" {
-			t.Fatalf("handoff command = %#v", sent)
-		}
-		if got := sender.lastMessage().text; got != "✅ handoff accepted: reviewer (fast)" {
-			t.Fatalf("message = %q", got)
-		}
-	})
-
-	t.Run("accept default agent", func(t *testing.T) {
-		mgr := newTestChordManager(&config.Config{Workspaces: []config.Workspace{*ws}})
-		sender := &stubIMAdapter{typ: "wechat"}
-		r := NewNotificationRouter(mgr)
-		r.SetAdapter(sender)
-		stdin := &captureWriteCloser{}
-		proc := &ChordProcess{key: key, workspaceID: "ws1", stdin: stdin}
-		proc.state.PendingHandoff = &HandoffPayload{RequestID: "handoff-2", Agents: []HandoffAgentOption{{Name: "reviewer"}, {Name: "builder", Default: true}}}
-		attachQuestionTestReceipts(proc)
-		mgr.procs[key] = proc
-		defer r.stopReminder(key)
-
-		r.handleHandoffCommand(ws, "chat-1", im.IMCommand{Type: "handoff", Action: "accept"}, key, proc)
-
-		var sent map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimSpace(stdin.String())), &sent); err != nil {
-			t.Fatalf("handoff command JSON = %q: %v", stdin.String(), err)
-		}
-		if _, ok := sent["agent"]; ok {
-			t.Fatalf("default handoff command should omit agent, got %#v", sent)
-		}
-		if got := sender.lastMessage().text; got != "✅ handoff accepted: builder" {
-			t.Fatalf("message = %q", got)
-		}
-	})
-
-	t.Run("deny with reason", func(t *testing.T) {
-		mgr := newTestChordManager(&config.Config{Workspaces: []config.Workspace{*ws}})
-		sender := &stubIMAdapter{typ: "wechat"}
-		r := NewNotificationRouter(mgr)
-		r.SetAdapter(sender)
-		stdin := &captureWriteCloser{}
-		proc := &ChordProcess{key: key, workspaceID: "ws1", stdin: stdin}
-		proc.state.PendingHandoff = &HandoffPayload{RequestID: "handoff-3"}
-		attachQuestionTestReceipts(proc)
-		mgr.procs[key] = proc
-		defer r.stopReminder(key)
-
-		r.handleHandoffCommand(ws, "chat-1", im.IMCommand{Type: "handoff", Action: "deny", Reason: "revise plan"}, key, proc)
-
-		var sent map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimSpace(stdin.String())), &sent); err != nil {
-			t.Fatalf("handoff command JSON = %q: %v", stdin.String(), err)
-		}
-		if sent["action"] != "deny" || sent["deny_reason"] != "revise plan" {
-			t.Fatalf("handoff deny command = %#v", sent)
-		}
-		if got := sender.lastMessage().text; got != "✅ handoff denied: revise plan" {
-			t.Fatalf("message = %q", got)
-		}
-	})
-
-	t.Run("no pending handoff", func(t *testing.T) {
-		sender := &stubIMAdapter{typ: "wechat"}
-		r := &NotificationRouter{adapter: sender}
-		proc := &ChordProcess{}
-
-		r.handleHandoffCommand(ws, "chat-1", im.IMCommand{Type: "handoff", Action: "accept"}, key, proc)
-
-		if got := sender.lastMessage().text; got != "⚠️ No pending handoff to respond to." {
-			t.Fatalf("message = %q", got)
-		}
-	})
-
-	t.Run("send failure", func(t *testing.T) {
-		sender := &stubIMAdapter{typ: "wechat"}
-		r := &NotificationRouter{adapter: sender}
-		proc := &ChordProcess{stdin: &errorWriteCloser{err: errors.New("closed pipe")}}
-		proc.state.PendingHandoff = &HandoffPayload{RequestID: "handoff-4"}
-
-		r.handleHandoffCommand(ws, "chat-1", im.IMCommand{Type: "handoff", Action: "accept"}, key, proc)
-
-		if got := sender.lastMessage().text; got != "❌ Failed to send handoff response." {
-			t.Fatalf("message = %q", got)
-		}
-	})
-}
-
 func TestHandleLocalShellCommand(t *testing.T) {
 	ws := &config.Workspace{ID: "ws1", Path: t.TempDir()}
 	key := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat-1"}).String()
@@ -429,6 +321,18 @@ func TestHandleSendRetriesInFreshSessionWhenPinnedProcessUnavailable(t *testing.
 	}
 	if !strings.Contains(stdin, "hello after cleanup") {
 		t.Fatalf("fresh session stdin = %q, want original message", stdin)
+	}
+}
+
+func TestHandleSendForwardsUnknownSlashCommand(t *testing.T) {
+	ws := &config.Workspace{ID: "ws1"}
+	writer := &ingressTestWriter{}
+	proc := &ChordProcess{stdin: writer}
+	msg := im.IncomingMessage{IMType: "wechat", ChatID: "chat-1"}
+	r := &NotificationRouter{}
+	r.handleSendCommand(ws, "chat-1", im.IMCommand{Type: "send", Content: "/unknown argument"}, msg, "key", proc)
+	if got := writer.snapshot(); len(got) != 1 || got[0]["type"] != "send" || got[0]["content"] != "/unknown argument" {
+		t.Fatalf("Chord stdin writes = %#v, want one generic send", got)
 	}
 }
 
@@ -717,8 +621,6 @@ func TestParseIMCommand(t *testing.T) {
 		wantAnswers   []string
 		wantSessionID string
 		wantReason    string
-		wantAgent     string
-		wantPool      string
 		wantInvalid   bool
 	}{
 		{name: "status", input: "/status", wantType: "status"},
@@ -727,12 +629,6 @@ func TestParseIMCommand(t *testing.T) {
 		{name: "allow with request_id", input: "/allow req-1", wantType: "confirm", wantAction: "allow", wantRequestID: "req-1"},
 		{name: "deny with reason", input: "/deny not good", wantType: "confirm", wantAction: "deny", wantReason: "not good"},
 		{name: "answer", input: "/answer yes", wantType: "question", wantAnswers: []string{"yes"}},
-		{name: "handoff default", input: "/handoff", wantType: "handoff", wantAction: "accept"},
-		{name: "handoff agent", input: "/handoff builder", wantType: "handoff", wantAction: "accept", wantAgent: "builder"},
-		{name: "handoff agent and pool", input: "/handoff builder fast", wantType: "handoff", wantAction: "accept", wantAgent: "builder", wantPool: "fast"},
-		{name: "handoff quoted pool", input: "/handoff builder \"fast pool\"", wantType: "handoff", wantAction: "accept", wantAgent: "builder", wantPool: "fast pool"},
-		{name: "handoff extra argument", input: "/handoff builder fast extra", wantType: "handoff", wantAction: "accept", wantInvalid: true},
-		{name: "handoff deny", input: "/handoff-deny revise plan", wantType: "handoff", wantAction: "deny", wantReason: "revise plan"},
 		{name: "role menu", input: "/role", wantType: "role", wantContent: ""},
 		{name: "role numeric", input: "/role 2", wantType: "role", wantContent: "2"},
 		{name: "role name", input: "/role planner", wantType: "role", wantContent: "planner"},
@@ -785,12 +681,6 @@ func TestParseIMCommand(t *testing.T) {
 			}
 			if got.Reason != tt.wantReason {
 				t.Errorf("Reason = %q, want %q", got.Reason, tt.wantReason)
-			}
-			if got.Agent != tt.wantAgent {
-				t.Errorf("Agent = %q, want %q", got.Agent, tt.wantAgent)
-			}
-			if got.Pool != tt.wantPool {
-				t.Errorf("Pool = %q, want %q", got.Pool, tt.wantPool)
 			}
 		})
 	}
@@ -875,7 +765,7 @@ func containsEmoji(s, emoji string) bool {
 
 func TestConfiguredHeadlessSubscribeEvents(t *testing.T) {
 	got := configuredHeadlessSubscribeEvents(&config.Config{})
-	wantCore := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed", workflowRunChangedEvent}
+	wantCore := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed", workflowRunChangedEvent}
 	if strings.Join(got, ",") != strings.Join(wantCore, ",") {
 		t.Fatalf("default subscribe events = %v, want %v", got, wantCore)
 	}
@@ -1025,9 +915,6 @@ func TestFormatNotification_StateEventsDoNotDuplicate(t *testing.T) {
 	}
 	if msg := r.formatNotification("question_request", ControlState{Questions: map[string]*QuestionPayload{"q-test": {Question: "Continue?", RequestID: "q-test", Version: 1}}}); msg == "" {
 		t.Fatal("question_request should push")
-	}
-	if msg := r.formatNotification("handoff_request", ControlState{PendingHandoff: &HandoffPayload{PlanPath: ".chord/plans/plan-001.md", PlanText: "# Plan", Agents: []HandoffAgentOption{{Name: "builder", Default: true, ModelPools: []string{"fast"}, CurrentModelPool: "fast"}}}}); !strings.Contains(msg, "# Plan") || !strings.Contains(msg, "/handoff") || !strings.Contains(msg, "builder") {
-		t.Fatalf("handoff_request notification missing plan or instructions: %q", msg)
 	}
 	if msg := r.formatNotification("error", ControlState{LastError: "boom"}); msg != "" {
 		t.Fatalf("error = %q, want empty", msg)
@@ -1369,9 +1256,6 @@ func TestFormatIdleNotification(t *testing.T) {
 	if got := r.formatNotification("idle_timeout", ControlState{ExpiredConfirm: &ConfirmPayload{RequestID: "req-c"}}); !strings.Contains(got, "pending confirmation has expired") {
 		t.Fatalf("expired confirm notification = %q", got)
 	}
-	if got := r.formatNotification("idle_timeout", ControlState{ExpiredHandoff: &HandoffPayload{RequestID: "req-h"}}); !strings.Contains(got, "pending handoff request has expired") {
-		t.Fatalf("expired handoff notification = %q", got)
-	}
 }
 
 func TestHandleChordEventClearsExpiredPendingWhenNewPendingArrives(t *testing.T) {
@@ -1388,14 +1272,9 @@ func TestHandleChordEventClearsExpiredPendingWhenNewPendingArrives(t *testing.T)
 		t.Fatalf("expired pending was not cleared by new confirm: %#v", got)
 	}
 
-	r.HandleChordEvent(key, "idle", ControlState{ExpiredHandoff: &HandoffPayload{RequestID: "old-handoff"}})
-	if got := r.lookupExpiredPending(key).Handoff; got == nil || got.RequestID != "old-handoff" {
-		t.Fatalf("expired handoff was not recorded: %#v", got)
-	}
-
-	r.HandleChordEvent(key, "handoff_request", ControlState{PendingHandoff: &HandoffPayload{RequestID: "new-handoff"}})
-	if got := r.lookupExpiredPending(key); got.Confirm != nil || got.Handoff != nil {
-		t.Fatalf("expired pending was not cleared by new handoff: %#v", got)
+	r.HandleChordEvent(key, "confirm_request", ControlState{PendingConfirm: &ConfirmPayload{RequestID: "new-confirm"}})
+	if got := r.lookupExpiredPending(key); got.Confirm != nil {
+		t.Fatalf("expired pending was not cleared by new confirm: %#v", got)
 	}
 }
 
@@ -1407,55 +1286,8 @@ func TestHandleChordEventClearsExpiredConfirmWhenChordDropsIt(t *testing.T) {
 		t.Fatal("missing expired confirmation")
 	}
 	r.HandleChordEvent(key, "idle", ControlState{})
-	if got := r.lookupExpiredPending(key); got.Confirm != nil || got.Handoff != nil {
+	if got := r.lookupExpiredPending(key); got.Confirm != nil {
 		t.Fatalf("stale expired pending: %#v", got)
-	}
-}
-
-func TestFormatHandoffCancelledNotification(t *testing.T) {
-	r := &NotificationRouter{}
-	if got := r.formatNotification("handoff_cancelled", ControlState{}); got != "" {
-		t.Fatalf("handoff_cancelled without a cancelled request = %q, want empty", got)
-	}
-	got := r.formatNotification("handoff_cancelled", ControlState{ExpiredHandoff: &HandoffPayload{RequestID: "handoff-1"}})
-	if !strings.Contains(got, "cancelled") {
-		t.Fatalf("handoff_cancelled notification = %q", got)
-	}
-}
-
-func TestHandleChordEventHandoffCancelledNotifiesAndRecords(t *testing.T) {
-	sender := &stubIMAdapter{typ: "wechat"}
-	r := &NotificationRouter{adapter: sender, lastKeyChatID: make(map[string]string), expiredPending: make(map[string]expiredPendingState)}
-	key := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat-1"}).String()
-
-	r.HandleChordEvent(key, "handoff_cancelled", ControlState{ExpiredHandoff: &HandoffPayload{RequestID: "handoff-1"}})
-
-	if got := sender.lastMessage(); got.chatID != "chat-1" || !strings.Contains(got.text, "cancelled") {
-		t.Fatalf("cancellation message = %#v", got)
-	}
-	if expired := r.lookupExpiredPending(key).Handoff; expired == nil || expired.RequestID != "handoff-1" {
-		t.Fatalf("cancelled handoff was not recorded: %#v", expired)
-	}
-}
-
-func TestHandoffCommandAfterCancelledFallsBackToNoPending(t *testing.T) {
-	ws := &config.Workspace{ID: "ws1", Path: t.TempDir()}
-	key := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat-1"}).String()
-	sender := &stubIMAdapter{typ: "wechat"}
-	r := &NotificationRouter{adapter: sender}
-	proc := &ChordProcess{key: key, workspaceID: "ws1"}
-
-	proc.processEnvelope(&HeadlessEnvelope{Type: "handoff_request", Payload: json.RawMessage(`{"request_id":"handoff-1","plan_path":"plan.md","version":1}`)})
-	proc.processEnvelope(&HeadlessEnvelope{Type: "handoff_cancelled", Payload: json.RawMessage(`{"request_id":"handoff-1","reason":"superseded","version":2}`)})
-
-	for _, cmd := range []im.IMCommand{
-		{Type: "handoff", Action: "accept"},
-		{Type: "handoff", Action: "deny", Reason: "no longer needed"},
-	} {
-		r.handleHandoffCommand(ws, "chat-1", cmd, key, proc)
-		if got := sender.lastMessage().text; got != "⚠️ No pending handoff to respond to." {
-			t.Fatalf("action %q after cancellation = %q", cmd.Action, got)
-		}
 	}
 }
 
@@ -2314,8 +2146,8 @@ func TestRoleSwitchRejectedMessageIsShown(t *testing.T) {
 	proc := newRoleTestProcess("wechat")
 	runRoleHandler(t, sender, proc, im.IMCommand{Type: "role", Content: "planner"}, im.IncomingMessage{IMType: "wechat", ChatID: "chat-1"},
 		[]string{"list", "set"},
-		[]RoleResponse{roleListResponse("builder", "builder", "planner"), {OK: false, Message: "resolve the pending handoff before switching role"}})
-	requireContains(t, sender.lastMessage().text, "resolve the pending handoff before switching role")
+		[]RoleResponse{roleListResponse("builder", "builder", "planner"), {OK: false, Message: "role switch is currently unavailable"}})
+	requireContains(t, sender.lastMessage().text, "role switch is currently unavailable")
 }
 
 func TestRoleInternalActionSwitchesRole(t *testing.T) {
@@ -2982,10 +2814,9 @@ func TestTransitionToIdleQuestionLifecycle(t *testing.T) {
 		t.Fatal("idle removed question state")
 	}
 	p.state.PendingConfirm = &ConfirmPayload{RequestID: "c-1"}
-	p.state.PendingHandoff = &HandoffPayload{RequestID: "h-1"}
 	p.transitionToIdle("", true)
-	if p.state.ExpiredConfirm == nil || p.state.ExpiredHandoff == nil {
-		t.Fatal("confirm/handoff expiry changed")
+	if p.state.ExpiredConfirm == nil {
+		t.Fatal("confirm expiry changed")
 	}
 
 }

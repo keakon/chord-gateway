@@ -62,7 +62,6 @@ const interactiveCardHandleTTL = 14 * 24 * time.Hour
 
 type expiredPendingState struct {
 	Confirm   *ConfirmPayload
-	Handoff   *HandoffPayload
 	ExpiresAt time.Time
 }
 
@@ -129,7 +128,7 @@ func (r *NotificationRouter) recordChatID(key, chatID string) {
 }
 
 func (r *NotificationRouter) recordExpiredPending(key string, state ControlState) {
-	if state.ExpiredConfirm == nil && state.ExpiredHandoff == nil {
+	if state.ExpiredConfirm == nil {
 		return
 	}
 	r.mu.Lock()
@@ -137,9 +136,7 @@ func (r *NotificationRouter) recordExpiredPending(key string, state ControlState
 		r.expiredPending = make(map[string]expiredPendingState)
 	}
 	r.expiredPending[key] = expiredPendingState{
-
 		Confirm:   state.ExpiredConfirm,
-		Handoff:   state.ExpiredHandoff,
 		ExpiresAt: time.Now().Add(r.expiredPendingTTL()),
 	}
 	r.mu.Unlock()
@@ -578,9 +575,9 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 	// keeps the record from being refreshed forever by every push and from
 	// outliving the process state it mirrors.
 	switch {
-	case state.pendingQuestionCount() > 0 || state.PendingConfirm != nil || state.PendingHandoff != nil:
+	case state.pendingQuestionCount() > 0 || state.PendingConfirm != nil:
 		r.clearExpiredPending(key)
-	case state.ExpiredConfirm == nil && state.ExpiredHandoff == nil:
+	case state.ExpiredConfirm == nil:
 		r.clearExpiredPending(key)
 	default:
 		r.recordExpiredPending(key, state)

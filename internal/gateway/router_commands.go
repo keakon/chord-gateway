@@ -62,8 +62,6 @@ func (r *NotificationRouter) handleChordCommand(ws *config.Workspace, chatID str
 		r.handleConfirmCommand(ws, chatID, cmd, incoming, procKey, proc)
 	case "question":
 		r.handleQuestionCommand(ws, chatID, cmd, incoming, procKey, proc)
-	case "handoff":
-		r.handleHandoffCommand(ws, chatID, cmd, procKey, proc)
 	case "role":
 		r.handleRoleCommand(ws, chatID, cmd, incoming, procKey, proc)
 	case "models":
@@ -360,76 +358,6 @@ func questionUserOperationID(msg im.IncomingMessage, id, action string) string {
 		source = fmt.Sprint(time.Now().UnixNano())
 	}
 	return "gateway:" + msg.IMType + ":" + msg.ChatID + ":" + source + ":" + id + ":" + action
-}
-
-func (r *NotificationRouter) handleHandoffCommand(ws *config.Workspace, chatID string, cmd im.IMCommand, procKey string, proc *ChordProcess) {
-	if cmd.Invalid {
-		r.sendTextForKey(procKey, chatID, "⚠️ Usage: /handoff <agent> [model_pool] or /handoff-deny <reason>.")
-		return
-	}
-	state := proc.State()
-	h := state.PendingHandoff
-	if h == nil || strings.TrimSpace(h.RequestID) == "" {
-		r.sendTextForKey(procKey, chatID, "⚠️ No pending handoff to respond to.")
-		return
-	}
-	handoffCmd := map[string]any{
-		"type":       "handoff",
-		"request_id": h.RequestID,
-		"action":     cmd.Action,
-	}
-	if strings.TrimSpace(cmd.Agent) != "" {
-		handoffCmd["agent"] = strings.TrimSpace(cmd.Agent)
-	}
-	if strings.TrimSpace(cmd.Pool) != "" {
-		handoffCmd["pool"] = strings.TrimSpace(cmd.Pool)
-	}
-	if cmd.Action == "deny" && strings.TrimSpace(cmd.Reason) != "" {
-		handoffCmd["deny_reason"] = strings.TrimSpace(cmd.Reason)
-	}
-	if err := proc.SendCommand(handoffCmd); err != nil {
-		log.Errorf("failed to send handoff response workspace=%v error=%v", ws.ID, err)
-		r.sendTextForKey(procKey, chatID, "❌ Failed to send handoff response.")
-		return
-	}
-	r.scheduleCommandReminder(procKey)
-	if cmd.Action == "cancel" {
-		// Cancel reports nothing back to the model, so the receipt must not
-		// imply a rejection was recorded.
-		r.sendTextForKey(procKey, chatID, "↩️ handoff request withdrawn")
-		return
-	}
-	if cmd.Action == "deny" {
-		if strings.TrimSpace(cmd.Reason) != "" {
-			r.sendTextForKey(procKey, chatID, "✅ handoff denied: "+strings.TrimSpace(cmd.Reason))
-			return
-		}
-		r.sendTextForKey(procKey, chatID, "✅ handoff denied")
-		return
-	}
-	agentName := strings.TrimSpace(cmd.Agent)
-	if agentName == "" {
-		agentName = defaultHandoffAgentName(h.Agents)
-	}
-	if strings.TrimSpace(cmd.Pool) != "" {
-		r.sendTextForKey(procKey, chatID, fmt.Sprintf("✅ handoff accepted: %s (%s)", agentName, strings.TrimSpace(cmd.Pool)))
-		return
-	}
-	r.sendTextForKey(procKey, chatID, "✅ handoff accepted: "+agentName)
-}
-
-func defaultHandoffAgentName(options []HandoffAgentOption) string {
-	for _, opt := range options {
-		if opt.Default && strings.TrimSpace(opt.Name) != "" {
-			return strings.TrimSpace(opt.Name)
-		}
-	}
-	for _, opt := range options {
-		if strings.TrimSpace(opt.Name) != "" {
-			return strings.TrimSpace(opt.Name)
-		}
-	}
-	return "builder"
 }
 
 func (r *NotificationRouter) handleSendCommand(ws *config.Workspace, chatID string, cmd im.IMCommand, msg im.IncomingMessage, procKey string, proc *ChordProcess) {

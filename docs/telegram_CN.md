@@ -43,7 +43,7 @@ Telegram 通过 Bot API 长轮询连接到本机 Gateway，不需要公网回调
 
 群里的 `/status@YourBotUsername`、`/cancel@YourBotUsername`、`/allow@YourBotUsername`、`/answer@YourBotUsername @<id> <text>` 与私聊命令含义相同。自动生成的操作提示会添加当前机器人 suffix。发给其他机器人的命令会被忽略；普通任务里的路径、`@` 和斜杠原样保留。完整命令和会话恢复见[使用指南](./usage_CN.md)。
 
-Telegram 将公共命令中带连字符的名称写为 `/handoff_deny`、`/question_interact`、`/question_withdraw`、`/question_replace`。群里再加 `@YourBotUsername`，例如 `/handoff_deny@YourBotUsername <reason>`。私聊和群聊中的自动提示都会使用这些名称；带机器人后缀的旧连字符写法（如 `/handoff-deny@YourBotUsername`）会被拒绝，无论 Telegram 只把前缀还是把整条命令标记为 command entity。
+Telegram 将公共命令中带连字符的名称写为 `/question_interact`、`/question_withdraw`、`/question_replace`。群里再加 `@YourBotUsername`。私聊和群聊中的自动提示都会使用这些名称。
 
 确认、回答和取消都以 Gateway 收到整批消息时的目标为准，接纳重试不会改指向新请求。执行前目标已变化时，旧操作会被拒绝；请查看 `/status` 后再发送新命令。`/status` 也会显示最近一次输出部分失败及已接受段数。输出不完整时请查看原 Chord 会话，不要为了补输出重新执行任务。
 

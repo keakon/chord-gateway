@@ -47,6 +47,7 @@
 
 - 微信 `ims.wechat.base_url` 现在必须使用 HTTPS，包括回环地址，因为机器人 token 会作为 bearer token 发送。配置 HTTP `base_url` 时网关会拒绝启动；本地测试端点请改用主机信任证书的 HTTPS。网关不再跟随指向 HTTP 的重定向。
 - 如果配置文件允许同组用户或其他用户读取或写入，网关会拒绝启动。Unix 上配置文件必须由当前运行账号或 root 所有，可用 `chmod 600` 限制权限；macOS 上还会拒绝带扩展 ACL 的文件，可用 `chmod -N` 移除。exFAT 等不支持 ACL 的卷只检查所有者和权限位。Windows 上会拒绝向当前运行账号、SYSTEM 和 Administrators 以外主体授予访问权限的 DACL。`/bind` 等配置写回会保持这些限制，包括 macOS 上目录带可继承 ACL 的情况。
+- 已移除 IM plan-handoff 命令及 `handoff_request` / `handoff_cancelled` 事件处理。`/handoff`、`/handoff-deny` 和 `/handoff-cancel` 不再受支持。
 - 会话接管需要支持检查点确认的 Chord 构建。先处理完未结束的移交，再配套升级 Chord 和网关；重新接管前须重启仍用旧版本的 Chord 进程。
 - 删除 `/queue pause` 和 `/queue resume`，与 Chord 保持一致：Chord 已没有可暂停的队列闸门。`/queue` 和 `/status` 不再显示闸门状态（此前对接当前 Chord 时显示为 `unknown gate`）。上一个任务失败、被取消或结果未知时，`/queue` 会在对应的「完成后执行」输入旁标出原因；你发出的下一个任务完成后，它就会执行。`/queue clear` 不变。
 

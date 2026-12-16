@@ -16,8 +16,6 @@ gateway 默认订阅以下事件：
 - `question_request`
 - `question_updated`
 - `question_resolved`
-- `handoff_request`
-- `handoff_cancelled`
 - `idle`
 - `error`
 - `notification`
@@ -49,8 +47,6 @@ gateway 默认订阅以下事件：
 - 无需回答的权限自动拒绝通知
 - 用户问题
 - 问题关闭事件，通知标明题目 ID 和已接受的选择
-- handoff 请求和响应
-- handoff 取消通知
 - busy/idle 状态聚合
 - 错误报告
 - 面向用户的标准通知
@@ -127,7 +123,7 @@ Gateway 在保留 `background_result` 和 `context_notice` 正文的同时，也
 
 SubAgent 的 `assistant_message` 会标注 agent 类型（缺失时使用 agent ID）和任务 ID。`agent_done` 始终订阅，使用 `message` 中的完整完成报告，展示其中的检查结果、剩余限制和文件归因。Gateway 展示时去掉外层运行期提醒标签与邮箱路由头，保留报告正文及结果细节；报告为空时使用 `summary`。只有工具调用、没有 assistant 文本的完成轮次也会收到这类通知。完成通知仍最多显示 1,000 个字符，超长报告以 `...` 截断；完整报告保留在 Chord 会话中。
 
-`notification` 是用户提醒的标准事件，覆盖 blocked 错误、完全停止后的完成通知，以及本身没有提示的提醒（loop 退出决策、notify 协议纠正，Chord 统一用 `user_input_required` 作为 reason）。只有确认或 handoff 的提示已成功投递后，对应请求的已识别伴随 `user_input_required` 提醒才会被去重。即使缓存仍保留旧请求，无关告警也会照常送达。持久化问题没有伴随的重复提醒，因此未回答的问题不会屏蔽此类通知。
+`notification` 是用户提醒的标准事件，覆盖 blocked 错误、完全停止后的完成通知，以及本身没有提示的提醒（loop 退出决策、notify 协议纠正，Chord 统一用 `user_input_required` 作为 reason）。只有确认提示已成功投递后，对应请求的已识别伴随 `user_input_required` 提醒才会被去重。即使缓存仍保留旧确认，无关告警也会照常送达。持久化问题没有伴随的重复提醒，因此未回答的问题不会屏蔽此类通知。
 
 `idle` 和 `status_response` 的 `running_jobs` 表示仍在运行、结束时会通知当前会话的后台任务数。数量不为零时，空闲提醒和 `/status` 都会展示，gateway 也不会因空闲超时回收该进程。完成通知会唤醒 agent，随后一轮工作的 `idle` 会更新计数。服务或监听任务可能长期运行。停止时不发完成通知的任务从发起停止起就不再计入：工具触发的停止会在当前工作下一次 `idle` 时体现，`session_switched` 则会清除 gateway 缓存的上一会话计数。若 gateway 在该 `idle` 前跟踪过一个 turn，`✅ Chord: Ready for input`（或后台任务变体）会附带该 turn 的紧凑摘要：时长、主 agent 与 SubAgent 报告的工具调用数、以及观察到的重试次数；没有可量化工作的 turn 保持原有简短确认。
 
@@ -141,7 +137,6 @@ Chord 在确认请求落定时推送 `confirm_resolved`。`timeout`（到期无�
 
 Chord 设置 `confirm_ask_policy: deny` 后，适用工具遇到需要权限批准的调用会立即拒绝。`tool_ask_policy_denied` 通知会标明工具和 agent，无需用户回答，也不会关闭其他待确认请求。
 
-Chord 也可能在未做决策的情况下取消待处理 handoff，例如该请求被新的请求或会话切换取代。gateway 会消费 `handoff_cancelled` 事件，丢弃已失效的待决 handoff，并发送取消通知。之后再用 `/handoff` 或 `/handoff-deny` 会回到常见的「没有待处理 handoff」提示，而不会把回复路由到已取消的请求。`handoff_cancelled` 事件可能迟到，或携带不匹配的 request ID；gateway 只清理该事件指向的待决 handoff，不会误清更新的待决请求。
 
 Gateway 解析 JSONL 或读取流失败时，会单独向聊天发送提示。无法解析的行会被跳过；读取流失效时会先停止进程，再发送提示，并告知尚未收到消费回执的输入数量。这些 gateway 侧错误不依赖 Chord 的 `notification` 事件。
 

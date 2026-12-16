@@ -60,12 +60,6 @@ func (r *NotificationRouter) formatNotification(eventType string, state ControlS
 	case "question_presentation_error":
 		return "⚠️ " + state.LastError
 
-	case "handoff_request":
-		return r.formatHandoffNotification(state, hints...)
-
-	case "handoff_cancelled":
-		return r.formatHandoffCancelledNotification(state)
-
 	case "idle":
 		return r.formatIdleNotification(state)
 
@@ -290,21 +284,7 @@ func (r *NotificationRouter) formatExpiredPendingNotification(state ControlState
 	if state.ExpiredConfirm != nil {
 		return "⌛ The pending confirmation has expired. It was not approved or denied. Please retry the original request if confirmation is still needed."
 	}
-	if state.ExpiredHandoff != nil {
-		return "⌛ The pending handoff request has expired. It was not accepted or denied. Please retry the original request if handoff is still needed."
-	}
 	return ""
-}
-
-// formatHandoffCancelledNotification reports a pending handoff that Chord
-// cancelled without a decision, e.g. because a new request or session switch
-// superseded it. It reuses the ExpiredHandoff slot so the router keeps a
-// record of the cancelled request.
-func (r *NotificationRouter) formatHandoffCancelledNotification(state ControlState) string {
-	if state.ExpiredHandoff == nil {
-		return ""
-	}
-	return "⌛ The pending handoff request was cancelled (superseded by a new request or session switch)."
 }
 
 func (r *NotificationRouter) formatIdleNotification(state ControlState) string {
@@ -530,56 +510,6 @@ func summarizeToolArgs(toolName, argsJSON string) string {
 	}
 	// Last resort: raw JSON (truncated).
 	return truncateLine(argsJSON, 200)
-}
-
-func (r *NotificationRouter) formatHandoffNotification(state ControlState, hints ...func(string) string) string {
-	if state.PendingHandoff == nil {
-		return ""
-	}
-	h := state.PendingHandoff
-	var sb strings.Builder
-	sb.WriteString("🤝 Handoff requested")
-	if strings.TrimSpace(h.PlanPath) != "" {
-		sb.WriteString("\n📄 Plan: ")
-		sb.WriteString(h.PlanPath)
-	}
-	if strings.TrimSpace(h.PlanError) != "" {
-		sb.WriteString("\n⚠️ Failed to read full plan: ")
-		sb.WriteString(h.PlanError)
-	}
-	if strings.TrimSpace(h.PlanText) != "" {
-		sb.WriteString("\n\n")
-		sb.WriteString(h.PlanText)
-	}
-	if len(h.Agents) > 0 {
-		sb.WriteString("\n\nAgents / model pools:")
-		for _, agent := range h.Agents {
-			if strings.TrimSpace(agent.Name) == "" {
-				continue
-			}
-			sb.WriteString("\n- ")
-			sb.WriteString(agent.Name)
-			if agent.Default {
-				sb.WriteString(" (default)")
-			}
-			if strings.TrimSpace(agent.CurrentModelPool) != "" {
-				sb.WriteString(" current=")
-				sb.WriteString(agent.CurrentModelPool)
-			}
-			if len(agent.ModelPools) > 0 {
-				sb.WriteString(" pools=")
-				sb.WriteString(strings.Join(agent.ModelPools, ", "))
-			}
-		}
-	}
-	sb.WriteString("\n\nReply ")
-	sb.WriteString(commandHint("/handoff <agent> [model_pool]", hints))
-	sb.WriteString(" to execute, ")
-	sb.WriteString(commandHint("/handoff", hints))
-	sb.WriteString(" to use the default, or ")
-	sb.WriteString(commandHint("/handoff-deny <reason>", hints))
-	sb.WriteString(" to reject.")
-	return sb.String()
 }
 
 func (r *NotificationRouter) formatQuestionNotification(state ControlState, hints ...func(string) string) string {

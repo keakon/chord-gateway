@@ -369,11 +369,10 @@ func TestIngressControlCommandsPreserveUserOperations(t *testing.T) {
 		{"approval", "/allow", "confirm", "allow"},
 		{"denial", "/deny Needs more work", "confirm", "deny"},
 		{"Done feedback", "Needs more work", "confirm", "deny"},
-		{"handoff", "/handoff builder sample-pool", "handoff", "accept"},
-		{"handoff denial", "/handoff-deny Keep current agent", "handoff", "deny"},
 		{"cancel", "/cancel", "cancel", ""},
 		{"local shell", "! echo sample", "local_shell", ""},
 		{"Chord command", "/summary", "send", ""},
+		{"unknown slash command", "/unknown argument", "send", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p, w, msg := ingressTestService(t)
@@ -383,7 +382,6 @@ func TestIngressControlCommandsPreserveUserOperations(t *testing.T) {
 			if tc.name == "Done feedback" {
 				p.state.PendingConfirm.ToolName = "Done"
 			}
-			p.state.PendingHandoff = &HandoffPayload{RequestID: "handoff"}
 			p.state.Busy = true
 			p.state.TurnStartedAt = time.Now()
 			p.mu.Unlock()
@@ -419,10 +417,7 @@ func TestIngressControlCommandsPreserveUserOperations(t *testing.T) {
 			if tc.name == "Done feedback" && sent["deny_reason"] != tc.text {
 				t.Fatal(sent)
 			}
-			if tc.name == "handoff" && (sent["agent"] != "builder" || sent["pool"] != "sample-pool") {
-				t.Fatal(sent)
-			}
-			if tc.typ == "send" && (sent["content"] != "/summary" || sent["request_id"] == "") {
+			if tc.typ == "send" && (sent["content"] != tc.text || sent["request_id"] == "") {
 				t.Fatal(sent)
 			}
 		})

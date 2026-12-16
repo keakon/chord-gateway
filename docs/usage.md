@@ -45,7 +45,7 @@ The command table below shows Gateway syntax. In a Slack root chat, use `/chord 
 
 ## IM commands
 
-Telegram uses underscores for `/handoff_deny` and `/question_interact`, `/question_withdraw`, `/question_replace`. In groups, append `@YourBotUsername`; follow the generated hints. See the [Telegram guide](./telegram.md#groups-and-privacy).
+Telegram uses underscores for `/question_interact`, `/question_withdraw`, and `/question_replace`. In groups, append `@YourBotUsername`; follow the generated hints. See the [Telegram guide](./telegram.md#groups-and-privacy).
 
 | Command | Description |
 |---|---|
@@ -55,8 +55,6 @@ Telegram uses underscores for `/handoff_deny` and `/question_interact`, `/questi
 | `/allow [once\|--session\|--project\|--user] [request-id]` | Approve the pending confirmation. Add a scope flag to also record the rules Chord offered, so the same kind of work does not ask again |
 | `/deny [reason]` | Deny the pending confirmation; optional reason text is forwarded to Chord |
 | `/answer @<id> <text>` | Answer or revise an explicit question ID; numeric shortcuts are supported |
-| `/handoff <agent> [model_pool]` | Forward an acceptance for a pending Chord handoff request; omit arguments to let Chord use its default agent |
-| `/handoff-deny <reason>` | Forward a rejection for a pending Chord handoff request with a reason |
 | `/role [number\|name]` | Show the current main-agent role and the switchable roles, or switch to a target role by list number or name |
 | `!<command>` / `！<command>` | Send a Chord `local_shell` command through the bound workspace and return Chord's stdout/stderr result |
 | `/todos` | Show the current todo list |
@@ -72,7 +70,6 @@ Telegram uses underscores for `/handoff_deny` and `/question_interact`, `/questi
 | `/queue clear` | Drop the queued after-completion inputs (`clear` keeps ordinary next-request inputs and never touches work already running) |
 | `/queue after <text>` | Queue text that only starts once the current work finishes, instead of becoming the next request; `/new` cannot be queued this way |
 | `/image <reference>` | Re-request a generated image Chord still holds, by artifact reference |
-| `/handoff-cancel` | Withdraw a pending handoff request without recording a rejection |
 | `/sessions` | List recent sessions from the workspace |
 | `/login [platform]` | Show supported login-renewal platforms, or start one when a platform is provided (for example `/login wechat`) |
 | any other text | Send new instructions to Chord; pending questions remain available |
@@ -159,19 +156,6 @@ Use `/status` if you are unsure whether a confirmation is pending.
 
 On IM platforms, expired confirmation commands and stale card actions are rejected; they are not forwarded to Chord as follow-up messages. Check `/status`; if the original operation still needs approval, ask Chord to issue a new confirmation. In the console, a text reply to an expired confirmation is sent as a follow-up message, not applied as an approval or denial.
 
-## Handoff request routing
-
-When Chord sends a `handoff_request`, the gateway posts the handoff plan, available agents, and model pools to the IM chat. The gateway does not implement handoff itself; it only routes the user's response back to the pending Chord request:
-
-- `/handoff` to let Chord accept with its default agent.
-- `/handoff <agent>` to choose one of the agents shown by Chord.
-- `/handoff <agent> [model_pool]` to choose both an agent and a model pool.
-- `/handoff-deny <reason>` to reject the handoff request.
-
-Use the agent and model pool names exactly as shown in the gateway message. If no Chord handoff request is pending, these commands only return a warning and do not start a new Chord action.
-
-If Chord cancels a pending handoff without a decision (for example because a new request or session switch supersedes it), the gateway sends a cancellation notice and drops the request. A later `/handoff` or `/handoff-deny` then returns the same no-pending warning instead of routing to the cancelled request.
-
 ## MCP authentication and availability
 
 `/status` and `/mcp status` show unavailable MCP servers and the host command needed to sign in. Authentication, connection, and tool catalog status are separate: saved credentials alone do not prove the connection works. Visible status changes are pushed once as MCP notifications; inspect intermediate operations with `/status`.
@@ -180,7 +164,7 @@ Run `chord mcp login <server>` or `chord mcp logout <server>` in the session's w
 
 ## Role switching
 
-`/role` switches the main agent role (for example `builder` → `planner`) without starting a new session or discarding the conversation context.
+`/role` switches the main agent role to another configured main role without starting a new session or discarding the conversation context.
 
 - `/role` shows the current role and the roles Chord offers. In Feishu the list is an interactive card with one button per role; on text platforms it is a numbered list.
 - `/role <number>` picks a role from the numbered list. The gateway re-fetches the list from Chord when you select, so the number resolves against the current roles.
@@ -190,11 +174,10 @@ Run `chord mcp login <server>` or `chord mcp logout <server>` in the session's w
 You: /role
 Gateway: 🎭 Current role: builder
 1. builder (current)
-2. planner
 Reply /role <number> or /role <name> to switch.
 ```
 
-Only the roles Chord configures as main-mode agents are offered; SubAgents are never switch targets. Switching to the current role is reported as a no-op. If Chord rejects the switch (for example while a handoff decision is still pending), the gateway shows Chord's message. The difference from `/handoff`: handoff hands a pending plan to another role for execution, while `/role` changes the active role of the ongoing session directly.
+Only the roles Chord configures as main-mode agents are offered; SubAgents are never switch targets. Switching to the current role is reported as a no-op. If Chord rejects the switch, the gateway shows Chord's message.
 
 If the switch request fails or its response times out, the gateway reports an unconfirmed result and attempts to resolve the clicked Feishu card instead of leaving it in Processing. A missing response does not prove the switch failed; send `/status` to check the current role before retrying. A Feishu card click is patched in place and does not also send a duplicate chat line; text platforms still get a message.
 
@@ -275,7 +258,7 @@ The gateway pushes important control-plane notifications to active IM channels, 
 - context-pressure warnings, only when `event_visibility.context_notice` is enabled
 - long-running reminders every 5 minutes while a turn is still busy
 
-After a confirmation or handoff prompt is delivered successfully, its recognized companion `notification` alert is dropped. Other alerts remain visible even while an earlier confirmation or handoff remains in the gateway cache. Failed prompt delivery leaves the companion alert available. Durable questions have no companion alert and do not suppress notifications. Alerts that have no prompt of their own, such as a loop-exit decision, still arrive.
+After a confirmation prompt is delivered successfully, its recognized companion `notification` alert is dropped. Other alerts remain visible even while an earlier confirmation remains in the gateway cache. Failed prompt delivery leaves the companion alert available. Durable questions have no companion alert and do not suppress notifications. Alerts that have no prompt of their own, such as a loop-exit decision, still arrive.
 
 Long-running reminders intentionally do not expose low-level phases such as `connecting`; they do report the elapsed turn time, a coarse stage, and the tool and retry counts observed since the turn started. Any user-visible output resets the next 5-minute reminder window. For example:
 ```text
@@ -284,7 +267,7 @@ Long-running reminders intentionally do not expose low-level phases such as `con
 
 A retry counts every retry decision Chord announced during the turn, including fallback switches, so it is a pressure signal rather than an exact failure count. The internal-event count currently comes from gateway-tracked progress events such as `todos`; it is reset after each user-visible output or reminder. If `event_visibility.todos` is enabled, every `todos` event is sent as the full current todo list without deduplication.
 
-Completion notifications also carry a compact summary of the turn that just ended: its duration, the tool calls reported across the main agent and SubAgents, and the retry decisions observed, for example `✅ Chord: Ready for input (1m42s · 12 tools)`. The same summary is appended to the `⏳ Chord: Ready for input; background jobs still running: N` variant. Within the same session, confirmations, handoffs, and cancellation requests preserve the progress accumulated during the active work cycle. An idle cancellation request does not start a work cycle or reminders. Local shell results do not reset agent progress; if shell commands are still pending when agents become idle, the completion notification reports their count and shell reminders continue.
+Completion notifications also carry a compact summary of the turn that just ended: its duration, the tool calls reported across the main agent and SubAgents, and the retry decisions observed, for example `✅ Chord: Ready for input (1m42s · 12 tools)`. The same summary is appended to the `⏳ Chord: Ready for input; background jobs still running: N` variant. Within the same session, confirmations and cancellation requests preserve the progress accumulated during the active work cycle. An idle cancellation request does not start a work cycle or reminders. Local shell results do not reset agent progress; if shell commands are still pending when agents become idle, the completion notification reports their count and shell reminders continue.
 
 Optional lower-level events are controlled by `event_visibility`. See [event-visibility.md](./event-visibility.md).
 

@@ -16,8 +16,6 @@ The gateway subscribes to these events by default:
 - `question_request`
 - `question_updated`
 - `question_resolved`
-- `handoff_request`
-- `handoff_cancelled`
 - `idle`
 - `error`
 - `notification`
@@ -49,8 +47,6 @@ These events cover the minimum behavior for IM control, except that `background_
 - automatic permission refusals that require no answer
 - user questions
 - question close events, labeled by question ID and showing accepted selections
-- handoff requests and responses
-- handoff cancellation notices
 - busy/idle state aggregation
 - error reporting
 - canonical user-facing notifications
@@ -115,7 +111,7 @@ While a turn remains busy, the gateway sends a reminder every 5 minutes. Any use
 ⏳ Still working (12m03s · running tools · 7 tools · 1 retry · 4 internal events)
 ```
 
-A retry counts every retry decision Chord announced during the turn, including fallback switches, so it is a pressure signal rather than an exact failure count. The summary covers the work observed since it started until global idle. Within the same session, confirmations, handoffs, and cancellation requests preserve that start time and the accumulated counts. An idle cancellation request does not start work or reminders. Queued messages start counting when Chord reports active work; time spent idle between work cycles is excluded.
+A retry counts every retry decision Chord announced during the turn, including fallback switches, so it is a pressure signal rather than an exact failure count. The summary covers the work observed since it started until global idle. Within the same session, confirmations and cancellation requests preserve that start time and the accumulated counts. An idle cancellation request does not start work or reminders. Queued messages start counting when Chord reports active work; time spent idle between work cycles is excluded.
 
 Local shell commands are tracked separately: their results do not reset an active agent turn, and they remain busy until all requested shell commands have returned. When only shell work remains, reminders show its elapsed time and the `running local shell` stage.
 
@@ -127,7 +123,7 @@ Internal-event counts are currently based on gateway-tracked progress events suc
 
 SubAgent `assistant_message` events are labeled with their agent type (falling back to agent ID) and task ID. `agent_done` is always subscribed and sends the authoritative completion report from `message`, including checks, remaining limitations and file-attribution details when supplied. The gateway removes the outer runtime reminder and mailbox routing header from the displayed report, keeps the report body and result details, and falls back to `summary` when the report is empty. This also covers tool-only completion turns that have no assistant text. Completion notifications remain limited to 1,000 characters; longer reports are truncated with `...`, and the full report remains in the Chord session.
 
-`notification` is the canonical event for user alerts, including blocked errors, fully stopped completion, and the requests that have no prompt of their own (loop-exit decisions and notify-protocol corrections, all reported with Chord's `user_input_required` reason). Only a recognized companion `user_input_required` alert for a matching confirmation or handoff is dropped after its prompt has been delivered successfully. Other alerts remain visible even if the pending cache still contains an earlier request. Durable questions have no companion alert, so open questions never suppress these notifications.
+`notification` is the canonical event for user alerts, including blocked errors, fully stopped completion, and the requests that have no prompt of their own (loop-exit decisions and notify-protocol corrections, all reported with Chord's `user_input_required` reason). Only a recognized companion `user_input_required` alert for a matching confirmation is dropped after its prompt has been delivered successfully. Other alerts remain visible even if the pending cache still contains an earlier confirmation. Durable questions have no companion alert, so open questions never suppress these notifications.
 
 `idle` and `status_response` carry `running_jobs`, the number of active background jobs whose completion will notify the current session. Idle notifications and `/status` show a nonzero count; the gateway keeps such processes out of idle-timeout cleanup. Completion wakes an agent, and its next `idle` updates the count. Services and watchers may run indefinitely. A job stopped without a completion notification leaves the count when the stop is requested: tool-driven stops are reflected in the active work's next `idle`, while `session_switched` clears the gateway's count for the previous session. When the gateway tracked a turn before this `idle`, `✅ Chord: Ready for input` (or the background-jobs variant) appends a compact summary of it: duration, tool calls reported across the main agent and SubAgents, and retry decisions. A turn with nothing measurable keeps the plain confirmation.
 
@@ -141,7 +137,6 @@ Chord pushes `confirm_resolved` when a delivered confirmation settles. `timeout`
 
 With Chord's `confirm_ask_policy: deny`, eligible tool calls that require permission approval are refused immediately. `tool_ask_policy_denied` produces a notice naming the tool and agent. It offers no approval action and leaves any other pending confirmation unchanged.
 
-Chord may also cancel a pending handoff without a decision, for example when a new request or session switch supersedes it. The gateway consumes the `handoff_cancelled` event, drops the stale pending handoff, and sends a cancellation notice. A later `/handoff` or `/handoff-deny` then falls back to the usual no-pending warning instead of routing the reply to the cancelled request. A `handoff_cancelled` event may arrive late or without a matching request ID; the gateway only clears the pending handoff it targets and leaves a newer pending request untouched.
 
 Gateway JSONL parsing and stream failures produce a separate chat notice. Malformed lines are skipped; a failed stream stops the process before notification delivery, and the notice includes any inputs with no consumption receipt. These gateway-side failures do not wait for a Chord `notification` event.
 

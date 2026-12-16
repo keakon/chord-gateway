@@ -837,7 +837,7 @@ func (p *ChordProcess) WaitRoleList(ctx context.Context) (RoleResponse, error) {
 
 // WaitRoleSwitch requests switching to the named role and waits for the
 // role_response, which reports ok=false with a message when the switch is
-// rejected (unknown/not-available role, already active, pending handoff).
+// rejected (unknown/not-available role or already active).
 func (p *ChordProcess) WaitRoleSwitch(ctx context.Context, role string) (RoleResponse, error) {
 	p.roleMu.Lock()
 	defer p.roleMu.Unlock()
@@ -847,7 +847,7 @@ func (p *ChordProcess) WaitRoleSwitch(ctx context.Context, role string) (RoleRes
 func configuredHeadlessSubscribeEvents(cfg *config.Config) []string {
 	// Default subscribed events (per docs/event-visibility.md):
 	// activity, assistant_message, confirm_request, confirm_resolved, tool_ask_policy_denied, question_request, question_updated, question_resolved,
-	// handoff_request, handoff_cancelled, idle, error, notification,
+	// idle, error, notification,
 	// done_completion, local_shell_result, agent_done, role_change,
 	// compaction_status, session_switched, background_result, and image_result.
 	// background_result is subscribed by default but can be opted out, because
@@ -855,7 +855,7 @@ func configuredHeadlessSubscribeEvents(cfg *config.Config) []string {
 	// workdir_changed is always on: it announces a mid-session checkout switch,
 	// and without it a snapshot read before the switch stays authoritative for
 	// the path /bind and relative arguments resolve against.
-	events := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "handoff_request", "handoff_cancelled", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed"}
+	events := []string{"input_queue_changed", "session_transfer_preparing", "session_transfer_status", "session_transfer_saved", "session_transfer_released", "activity", "assistant_message", "confirm_request", "confirm_resolved", toolAskPolicyDeniedEvent, "question_request", "question_updated", "question_resolved", "idle", "error", "notification", "done_completion", "local_shell_result", "agent_done", "role_change", "compaction_status", "session_switched", "background_result", imageResultEvent, mcpStatusChangedEvent, "workdir_changed"}
 	events = append(events, workflowRunChangedEvent)
 	if cfg == nil {
 		return events
@@ -949,10 +949,10 @@ func (p *ChordProcess) SendCommand(cmd map[string]any) error {
 	// cancellation preserves the current busy state, including accepted inputs
 	// that Core has not yet started. Shell work is tracked independently.
 	switch cmd["type"] {
-	case "confirm", "handoff", "cancel", "local_shell":
+	case "confirm", "cancel", "local_shell":
 		now := time.Now()
 		switch cmd["type"] {
-		case "confirm", "handoff":
+		case "confirm":
 			p.state.setAgentBusy(true)
 		case "local_shell":
 			p.state.beginLocalShell(now)

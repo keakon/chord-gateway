@@ -54,9 +54,7 @@ type ControlState struct {
 	// Pending interactions
 	PendingConfirm *ConfirmPayload             `json:"pending_confirm,omitempty"`
 	Questions      map[string]*QuestionPayload `json:"questions,omitempty"`
-	PendingHandoff *HandoffPayload             `json:"pending_handoff,omitempty"`
 	ExpiredConfirm *ConfirmPayload             `json:"-"`
-	ExpiredHandoff *HandoffPayload             `json:"-"`
 
 	// LastConfirmResolved is the most recent confirm_resolved event, used to
 	// retire a delivered confirmation card once the runtime settles the wait
@@ -260,23 +258,6 @@ const (
 	QuestionResolvedError      = "error"
 )
 
-// HandoffPayload is the handoff_request event payload.
-type HandoffPayload struct {
-	RequestID string               `json:"request_id"`
-	PlanPath  string               `json:"plan_path"`
-	PlanText  string               `json:"plan_text,omitempty"`
-	PlanError string               `json:"plan_error,omitempty"`
-	Agents    []HandoffAgentOption `json:"agents"`
-}
-
-// HandoffAgentOption describes one selectable execution agent and its model pools.
-type HandoffAgentOption struct {
-	Name             string   `json:"name"`
-	Default          bool     `json:"default"`
-	ModelPools       []string `json:"model_pools,omitempty"`
-	CurrentModelPool string   `json:"current_model_pool,omitempty"`
-}
-
 // notificationReasonUserInputRequired is the reason chord reports when the
 // agent is blocked on the user; it is the only reason chord emits today.
 const notificationReasonUserInputRequired = "user_input_required"
@@ -402,7 +383,6 @@ type StatusResponse struct {
 	CurrentRole    string             `json:"current_role,omitempty"`
 	PendingConfirm *ConfirmPayload    `json:"pending_confirm,omitempty"`
 	Questions      []*QuestionPayload `json:"questions"`
-	PendingHandoff *HandoffPayload    `json:"pending_handoff,omitempty"`
 	LastError      string             `json:"last_error"`
 	LastOutcome    string             `json:"last_outcome"`
 	UpdatedAt      string             `json:"updated_at"`
@@ -512,29 +492,6 @@ func (s ControlState) questionForNotification() *QuestionPayload {
 	return s.uniquePendingQuestion()
 }
 
-func (s *ControlState) applyPendingHandoff(h *HandoffPayload) {
-	s.PendingHandoff = h
-	s.ExpiredHandoff = nil
-}
-
-// applyHandoffCancelled clears the pending handoff when a cancelled event
-// targets it: an empty request ID matches any pending handoff, while a
-// non-empty one must equal the pending request ID so a late event cannot clear
-// a newer pending handoff. It records the cleared request in ExpiredHandoff so
-// the router notifies the user and resolves late replies, and reports whether
-// a pending handoff was actually cleared.
-func (s *ControlState) applyHandoffCancelled(requestID string) bool {
-	if s.PendingHandoff == nil {
-		return false
-	}
-	if requestID != "" && requestID != s.PendingHandoff.RequestID {
-		return false
-	}
-	s.ExpiredHandoff = s.PendingHandoff
-	s.PendingHandoff = nil
-	return true
-}
-
 // applyStatusResponse merges a chord-headless status_response envelope into
 // the aggregated state, clearing expired-pending markers when the response
 // reports any active pending interaction.
@@ -600,10 +557,8 @@ func (s *ControlState) applyStatusResponse(resp *StatusResponse) {
 		}
 		s.Questions = next
 	}
-	s.PendingHandoff = resp.PendingHandoff
-	if resp.PendingConfirm != nil || s.pendingQuestionCount() > 0 || resp.PendingHandoff != nil {
+	if resp.PendingConfirm != nil || s.pendingQuestionCount() > 0 {
 		s.ExpiredConfirm = nil
-		s.ExpiredHandoff = nil
 	}
 	s.LastError = resp.LastError
 	s.UpdatedAt = resp.UpdatedAt

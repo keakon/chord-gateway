@@ -395,31 +395,6 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 				eventType = "question_presentation_error"
 			}
 		}
-	case "handoff_request":
-		var payload HandoffPayload
-		if err := json.Unmarshal(env.Payload, &payload); err == nil {
-			p.state.applyPendingHandoff(&payload)
-		}
-		eventType = "handoff_request"
-
-	case "handoff_cancelled":
-		// Chord pushes this when a pending handoff is cancelled without a
-		// decision (for example superseded by a new request or session
-		// switch). The event may arrive late or carry a mismatched/empty
-		// request ID, so only clear when it targets the current pending
-		// handoff; a mismatched event must leave a newer pending handoff
-		// untouched. Clearing records the request in ExpiredHandoff so the
-		// router can notify the user and later /handoff falls back to the
-		// no-pending path.
-		var payload struct {
-			RequestID string `json:"request_id"`
-		}
-		if err := json.Unmarshal(env.Payload, &payload); err == nil {
-			if p.state.applyHandoffCancelled(payload.RequestID) {
-				eventType = "handoff_cancelled"
-			}
-		}
-
 	case "error":
 		var payload struct {
 			Message string `json:"message"`
@@ -713,8 +688,8 @@ func (p *ChordProcess) processEnvelope(env *HeadlessEnvelope) {
 				// question, so the switch drops that record along with the
 				// abandoned session's compaction outcome.
 				// chord pushes this only for an in-band switch that replaced
-				// the session without restarting the process (handoff plan
-				// execution, /resume <id>, /new). The pin is otherwise written
+				// the session without restarting the process (/resume <id>,
+				// /new). The pin is otherwise written
 				// only by the ready envelope, so without this the binding keeps
 				// resuming the session the switch abandoned.
 				//

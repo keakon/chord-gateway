@@ -109,7 +109,7 @@ func TestTelegramBatchCaptureWaitsForBusySnapshot(t *testing.T) {
 }
 
 func TestTelegramCommandAliasesRoundTripAndRejectLegacySuffix(t *testing.T) {
-	for _, canonical := range []string{"/handoff-deny", "/question-interact", "/question-withdraw", "/question-replace"} {
+	for _, canonical := range []string{"/question-interact", "/question-withdraw", "/question-replace"} {
 		for _, kind := range []string{"private", "group"} {
 			command := canonical + " @request unchanged/path@value"
 			hint := im.FormatCommandHint(im.PlatformPresentation{Platform: "telegram", BotUsername: "GatewayBot"}, im.CommandTarget{ChatKind: kind}, command)

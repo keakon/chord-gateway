@@ -207,7 +207,7 @@ func (p *ChordProcess) CanRebind() bool {
 
 func (p *ChordProcess) canRebindLocked() bool {
 	s := p.state
-	return !s.Busy && !p.hasGuardedInputsLocked() && s.PendingLocalShells == 0 && s.RunningJobs == 0 && s.PendingConfirm == nil && s.pendingQuestionCount() == 0 && s.PendingHandoff == nil && !p.inputBlockedLocked() && p.readyForBindingLocked()
+	return !s.Busy && !p.hasGuardedInputsLocked() && s.PendingLocalShells == 0 && s.RunningJobs == 0 && s.PendingConfirm == nil && s.pendingQuestionCount() == 0 && !p.inputBlockedLocked() && p.readyForBindingLocked()
 }
 func (p *ChordProcess) readyForBindingLocked() bool {
 	if p.readySignal == nil {

@@ -11,13 +11,11 @@ type InteractiveCardHandle struct {
 // IMCommand is a parsed command from IM user.
 type IMCommand struct {
 	Timeout   *time.Duration
-	Type      string   // "local_shell", "send", "status", "cancel", "confirm", "question", "handoff", "role", "new", "resume", "sessions", "todos", "login", "bind", "models", "image", "queue"
+	Type      string   // "local_shell", "send", "status", "cancel", "confirm", "question", "role", "new", "resume", "sessions", "todos", "login", "bind", "models", "image", "queue"
 	Content   string   // for send/login target, and the raw tail of /queue and /role
-	RequestID string   // for confirm/question/handoff
-	Action    string   // for confirm/handoff: "allow"/"deny"/"accept"
+	RequestID string   // for confirm/question
+	Action    string   // for confirm: "allow"/"deny"
 	Reason    string   // for deny: human-readable reason text
-	Agent     string   // for handoff
-	Pool      string   // for handoff model pool
 	Answers   []string // for question
 	SessionID string   // for resume
 	Invalid   bool     // command-specific parse failure

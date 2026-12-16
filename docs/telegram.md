@@ -43,7 +43,7 @@ If you need all group text delivered, disable privacy in BotFather and re-add th
 
 Group commands such as `/status@YourBotUsername`, `/cancel@YourBotUsername`, `/allow@YourBotUsername`, and `/answer@YourBotUsername @<id> <text>` have the same meaning as private commands. Generated command hints include the current bot suffix. Commands addressed to other bots are ignored; paths, `@`, and slashes in ordinary tasks are preserved. See the [usage guide](./usage.md) for all commands and session recovery.
 
-Telegram uses `/handoff_deny`, `/question_interact`, `/question_withdraw`, and `/question_replace` for commands whose shared names contain a hyphen. Add `@YourBotUsername` in groups, for example `/handoff_deny@YourBotUsername <reason>`. Generated hints use these names in both private chats and groups. Legacy hyphenated forms with a bot suffix, such as `/handoff-deny@YourBotUsername`, are rejected whether Telegram marks only the prefix or the whole command as the command entity.
+Telegram uses `/question_interact`, `/question_withdraw`, and `/question_replace` for commands whose shared names contain a hyphen. Add `@YourBotUsername` in groups. Generated hints use these names in both private chats and groups.
 
 Confirmations, answers, and cancellation keep the target observed when Gateway receives the batch, including during admission retries. If that target changes before execution, the old operation is refused; inspect `/status` before sending a new command. `/status` also shows the latest partial output failure and the number of accepted segments. Do not resend the task just to recover missing output; inspect the original Chord session.
 

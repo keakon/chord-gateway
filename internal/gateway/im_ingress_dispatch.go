@@ -747,7 +747,7 @@ func (s *IngressService) prioritizeControls(records []IngressRecord) []IngressRe
 		if control, ok := s.controls[rec.RecordID]; ok && rec.State == im.IngressReceived && rec.Kind == "control" {
 			cmd := commandForIncomingMessage(control.message)
 			switch cmd.Type {
-			case "status", "cancel", "confirm", "question", "handoff", "sessions", "todos":
+			case "status", "cancel", "confirm", "question", "sessions", "todos":
 				urgent = true
 			}
 			urgent = urgent ||

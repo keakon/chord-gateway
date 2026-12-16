@@ -75,20 +75,6 @@ func parseIMCommand(text string) im.IMCommand {
 		}
 		return im.IMCommand{Type: "question", RequestID: strings.TrimPrefix(pieces[0], "@"), Action: "replace_requirement", Reason: strings.TrimPrefix(pieces[1], "@"), Content: "Replace the requirement for question " + pieces[0] + " with " + pieces[1]}
 
-	case "/handoff":
-		agent, pool, ok := parseHandoffArgs(strings.TrimSpace(strings.TrimPrefix(text, parts[0])))
-		return im.IMCommand{Type: "handoff", Action: "accept", Agent: agent, Pool: pool, Invalid: !ok}
-	case "/handoff-deny":
-		reason := ""
-		if len(parts) > 1 {
-			reason = strings.TrimSpace(text[len(parts[0]):])
-		}
-		return im.IMCommand{Type: "handoff", Action: "deny", Reason: reason}
-	case "/handoff-cancel", "/handoff_cancel":
-		// Withdraws the request without a rejection reason. Chord distinguishes
-		// cancel from deny, and forcing a fabricated reason through /handoff-deny
-		// would misreport why the handoff ended.
-		return im.IMCommand{Type: "handoff", Action: "cancel"}
 	case "/image":
 		// Re-requests a generated image Chord still holds, by artifact reference.
 		return im.IMCommand{Type: "image", Content: strings.TrimSpace(rest)}
@@ -195,70 +181,4 @@ func commandFromInternalAction(action *im.InternalAction) im.IMCommand {
 	default:
 		return im.IMCommand{Type: "send"}
 	}
-}
-
-func parseHandoffArgs(rest string) (agentName, pool string, ok bool) {
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return "", "", true
-	}
-	agentName, remaining, ok := nextCommandArg(rest)
-	if !ok {
-		return "", "", false
-	}
-	if strings.TrimSpace(remaining) == "" {
-		return agentName, "", true
-	}
-	pool, remaining, ok = nextCommandArg(remaining)
-	if !ok {
-		return "", "", false
-	}
-	if strings.TrimSpace(remaining) != "" {
-		return "", "", false
-	}
-	return agentName, pool, true
-}
-
-func nextCommandArg(s string) (arg, rest string, ok bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", "", false
-	}
-	if s[0] != '"' {
-		fields := strings.Fields(s)
-		if len(fields) == 0 {
-			return "", "", false
-		}
-		idx := strings.Index(s, fields[0]) + len(fields[0])
-		return fields[0], strings.TrimSpace(s[idx:]), true
-	}
-
-	var b strings.Builder
-	escaped := false
-	for i := 1; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			switch ch {
-			case '"', '\\':
-				b.WriteByte(ch)
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(ch)
-			}
-			escaped = false
-			continue
-		}
-		if ch == '\\' {
-			escaped = true
-			continue
-		}
-		if ch == '"' {
-			return b.String(), strings.TrimSpace(s[i+1:]), true
-		}
-		b.WriteByte(ch)
-	}
-	if escaped {
-		b.WriteByte('\\')
-	}
-	return "", "", false
 }

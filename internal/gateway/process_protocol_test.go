@@ -107,6 +107,17 @@ func TestReadLoopReportsMalformedFrameAndContinues(t *testing.T) {
 	}
 }
 
+func TestUnknownEventsDoNotNotify(t *testing.T) {
+	var events []string
+	p := &ChordProcess{onEvent: func(_ string, eventType string, _ ControlState) {
+		events = append(events, eventType)
+	}}
+	p.processEnvelope(&HeadlessEnvelope{Type: "unknown_event", Payload: json.RawMessage(`{}`)})
+	if len(events) != 0 {
+		t.Fatalf("unknown event triggered callbacks: %v", events)
+	}
+}
+
 type protocolErrorReader struct{}
 
 func (protocolErrorReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

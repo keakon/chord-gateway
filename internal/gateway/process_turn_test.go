@@ -62,7 +62,7 @@ func TestTurnWindowSurvivesStatusOrdering(t *testing.T) {
 }
 
 func TestControlCommandsPreserveTurnProgress(t *testing.T) {
-	for _, command := range []string{"confirm", "handoff", "cancel", "local_shell"} {
+	for _, command := range []string{"confirm", "cancel", "local_shell"} {
 		t.Run(command, func(t *testing.T) {
 			started := time.Now().Add(-20 * time.Minute)
 			p := &ChordProcess{stdin: &captureWriteCloser{}, state: ControlState{
@@ -83,7 +83,7 @@ func TestControlCommandsPreserveTurnProgress(t *testing.T) {
 }
 
 func TestIdleControlCommandsDoNotOpenTurnWindow(t *testing.T) {
-	for _, command := range []string{"confirm", "handoff", "cancel"} {
+	for _, command := range []string{"confirm", "cancel"} {
 		t.Run(command, func(t *testing.T) {
 			writer := &captureWriteCloser{}
 			p := &ChordProcess{stdin: writer, pendingInputs: map[string]struct{}{"input-1": {}}}

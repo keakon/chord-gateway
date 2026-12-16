@@ -8,7 +8,7 @@ import (
 )
 
 func TestNotificationsOnlyDeduplicateDeliveredCompanionPrompts(t *testing.T) {
-	for _, kind := range []string{"confirm_request", "handoff_request"} {
+	for _, kind := range []string{"confirm_request"} {
 		for _, fail := range []bool{false, true} {
 			t.Run(kind+"/failed="+strconv.FormatBool(fail), func(t *testing.T) {
 				sender := &stubIMAdapter{typ: "wechat"}
@@ -22,11 +22,8 @@ func TestNotificationsOnlyDeduplicateDeliveredCompanionPrompts(t *testing.T) {
 				}
 				r := &NotificationRouter{adapter: sender, outbound: newOutboundDispatcher()}
 				key := (processKey{workspaceID: "workspace", imType: "wechat", chatID: "chat"}).String()
-				state := ControlState{SessionID: "session", PendingConfirm: &ConfirmPayload{RequestID: "confirm-1", ToolName: "Shell"}, PendingHandoff: &HandoffPayload{RequestID: "handoff-1"}}
+				state := ControlState{SessionID: "session", PendingConfirm: &ConfirmPayload{RequestID: "confirm-1", ToolName: "Shell"}}
 				companion := "Chord: Permission confirmation required"
-				if kind == "handoff_request" {
-					companion = "Chord: Handoff requires your decision"
-				}
 				r.HandleChordEvent(key, kind, state)
 				for _, text := range []string{companion, "Chord: Loop requires your decision", "Chord: notify needs your correction", "Future user-input alert"} {
 					state.LastNotification = &NotificationPayload{Reason: notificationReasonUserInputRequired, Message: text}

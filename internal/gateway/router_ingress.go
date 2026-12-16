@@ -145,10 +145,6 @@ func (r *NotificationRouter) captureIngress(msg im.IncomingMessage, nonblocking 
 		if msg.InternalAction != nil && msg.InternalAction.Version != 0 {
 			target.Version = msg.InternalAction.Version
 		}
-	case "handoff":
-		if s.PendingHandoff != nil {
-			target.RequestID = s.PendingHandoff.RequestID
-		}
 	case "cancel":
 		if s.Busy && !s.TurnStartedAt.IsZero() {
 			target.TurnID = uint64(s.TurnStartedAt.UnixNano())
@@ -172,8 +168,6 @@ func (p *ChordProcess) ingressTargetMatchesLocked(t *im.IngressControlTarget, cm
 	case "question":
 		q := p.state.Questions[t.RequestID]
 		return q != nil && q.Version == t.Version && !t.QuestionLookup
-	case "handoff":
-		return t.RequestID != "" && p.state.PendingHandoff != nil && p.state.PendingHandoff.RequestID == t.RequestID
 	case "cancel":
 		return t.TurnID != 0 && p.state.Busy && uint64(p.state.TurnStartedAt.UnixNano()) == t.TurnID
 	}
@@ -196,7 +190,7 @@ func (p *ChordProcess) sendIngressControl(t *im.IngressControlTarget, cmd im.IMC
 		return err
 	}
 	switch cmd.Type {
-	case "confirm", "handoff":
+	case "confirm":
 		p.state.setAgentBusy(true)
 	case "local_shell":
 		p.state.beginLocalShell(time.Now())
@@ -311,7 +305,7 @@ func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.Incomi
 	if cmd.Type == "status" || help || cmd.Type == "todos" {
 		text := "No active session."
 		if help {
-			commands := []string{"/status", "/todos", "/sessions", "/cancel", "/allow [request-id]", "/deny <reason>", "/answer @<question-id> <answer>", "/question-interact <id>", "/question-withdraw <id>", "/question-replace <old-id> <new-id>", "/role [name or number]", "/login [platform]", "/handoff [agent] [pool]", "/handoff-deny [reason]", "! <shell command>", "/summary", "/mcp", "/bind <directory>", "/new", "/resume <session-id>", "/takeover status"}
+			commands := []string{"/status", "/todos", "/sessions", "/cancel", "/allow [request-id]", "/deny <reason>", "/answer @<question-id> <answer>", "/question-interact <id>", "/question-withdraw <id>", "/question-replace <old-id> <new-id>", "/role [name or number]", "/login [platform]", "! <shell command>", "/summary", "/mcp", "/bind <directory>", "/new", "/resume <session-id>", "/takeover status"}
 			for i, command := range commands {
 				commands[i] = r.ingressCommandHint(msg, command)
 			}
@@ -411,12 +405,6 @@ func (r *NotificationRouter) DispatchAccepted(ctx context.Context, msg im.Incomi
 				return reject("done_reason_required")
 			}
 		}
-	case "handoff":
-		payload["request_id"] = targetRequestID(target)
-		payload["action"] = cmd.Action
-		payload["agent"] = cmd.Agent
-		payload["pool"] = cmd.Pool
-		payload["deny_reason"] = cmd.Reason
 	case "cancel":
 	case "local_shell":
 		if cmd.Content == "" {

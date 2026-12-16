@@ -85,9 +85,6 @@ func TestTelegramCommandEntitySuffixAndUTF16(t *testing.T) {
 		{"surrogatehalf", "/😃@ThisBot", []telegram.Entity{{Type: "bot_command", Length: 2}}, "", "invalid_command_entity"},
 		{"outofbounds", "/status", []telegram.Entity{{Type: "bot_command", Length: 20}}, "", "invalid_command_entity"},
 		{"notcommand", "hello", []telegram.Entity{{Type: "bot_command", Length: 5}}, "", "invalid_command_entity"},
-		{"legacy_hyphen_full_entity", "/handoff-deny@ThisBot", []telegram.Entity{{Type: "bot_command", Length: 21}}, "", "invalid_command_entity"},
-		{"legacy_hyphen_prefix_entity", "/handoff-deny@ThisBot", []telegram.Entity{{Type: "bot_command", Length: 8}}, "", "invalid_command_entity"},
-		{"alias_full_entity", "/handoff_deny@ThisBot", []telegram.Entity{{Type: "bot_command", Length: 21}}, "/handoff-deny", ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
