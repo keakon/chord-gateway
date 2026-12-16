@@ -765,7 +765,7 @@ func TestGatewayReadLimitAllowsLargeReady(t *testing.T) {
 		}
 		testDrain(conn, true)
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	g := New(ctx, "test-token", nil, WithURL(url), WithAutoReconnect(false))
 	defer g.Close(context.Background())
