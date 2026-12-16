@@ -898,7 +898,7 @@ func TestIngressTakeoverExplicitRecovery(t *testing.T) {
 			if err := service.Start(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(service.Close)
+			t.Cleanup(func() { service.Close() })
 			if err := service.PrepareAccount(t.Context(), msg.IMType, msg.AccountID); err != nil {
 				t.Fatal(err)
 			}
@@ -985,12 +985,22 @@ func TestIngressTakeoverExplicitRecovery(t *testing.T) {
 				}
 			}
 			if scenario == "unrelated_unknown" {
+				// Stop the worker so it cannot settle the parameterless Received record
+				// before the fixture marks it Unknown; restart once the fixture is in place.
+				service.Close()
 				route, _ := service.store.GetRoute(start.Identity())
 				other := mustAcceptIngress(t, service.store, IngressRecord{Platform: msg.IMType, AccountID: msg.AccountID, ChatID: msg.ChatID, SenderID: msg.SenderID, BusinessID: "other", Kind: "control", Text: "other", AuthorizationDigest: route.AuthorizationDigest, RouteRevision: route.Revision, WorkspaceID: route.WorkspaceID})
 				if err := service.store.UpdateRecord(t.Context(), other.RecordID, []im.IngressState{im.IngressReceived}, func(rec *IngressRecord) error {
 					rec.State = im.IngressUnknown
 					return nil
 				}); err != nil {
+					t.Fatal(err)
+				}
+				service = NewIngressService(r.ingressStore, r)
+				if err := service.Start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := service.PrepareAccount(t.Context(), msg.IMType, msg.AccountID); err != nil {
 					t.Fatal(err)
 				}
 				rec := dispatch("status", "/takeover status", im.IngressRejected)
