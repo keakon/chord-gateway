@@ -12,7 +12,7 @@ pre-push (slower):          make preflight (formatting, module tidiness, vet,
                             staticcheck, short tests), and docs checks when
                             docs changed.
 
-Coverage (minimum 70.0%, override with MIN_COVERAGE), race and gopls
+Coverage (minimum 80.0%, override with MIN_COVERAGE), race and gopls
 diagnostics run in CI; `make quality` and `make gopls-check` reproduce them
 locally. Run `make preflight` yourself to check without pushing.
 EOF

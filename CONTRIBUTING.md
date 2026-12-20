@@ -9,8 +9,8 @@ Thanks for your interest in contributing.
 - Go quality tools:
 
 ```bash
-go install golang.org/x/tools/cmd/goimports@latest
-go install honnef.co/go/tools/cmd/staticcheck@latest
+go install golang.org/x/tools/cmd/goimports@v0.52.0
+go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 ```
 
 ## Local Setup
@@ -52,7 +52,7 @@ make docs-check
 Full quality gate (what CI's `test` and `race` jobs enforce; locally via `make quality` or `make test-cover`):
 
 ```bash
-MIN_COVERAGE=70.0 ./scripts/check-go-quality.sh
+MIN_COVERAGE=80.0 ./scripts/check-go-quality.sh
 ```
 
 This runs:
@@ -62,7 +62,7 @@ goimports -l -local github.com/keakon/chord-gateway .
 go test -short -timeout=5m -coverprofile=coverage.out -coverpkg=./... ./...
 go test -race -short -timeout=5m ./...
 ./scripts/check-coverage.sh coverage.out
-# CI requires total coverage >= 70.0%.
+# CI requires total coverage >= 80.0%.
 go vet ./...
 staticcheck -checks 'all,-ST1000' ./...
 ```

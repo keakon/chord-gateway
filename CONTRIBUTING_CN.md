@@ -9,8 +9,8 @@
 - Go 质量检查工具：
 
 ```bash
-go install golang.org/x/tools/cmd/goimports@latest
-go install honnef.co/go/tools/cmd/staticcheck@latest
+go install golang.org/x/tools/cmd/goimports@v0.52.0
+go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 ```
 
 ## 本地开发
@@ -52,7 +52,7 @@ make docs-check
 完整质量门禁（即 CI 的 `test` 与 `race` job 执行的内容；本地用 `make quality` 或 `make test-cover`）：
 
 ```bash
-MIN_COVERAGE=70.0 ./scripts/check-go-quality.sh
+MIN_COVERAGE=80.0 ./scripts/check-go-quality.sh
 ```
 
 该脚本会执行：
@@ -62,7 +62,7 @@ goimports -l -local github.com/keakon/chord-gateway .
 go test -short -timeout=5m -coverprofile=coverage.out -coverpkg=./... ./...
 go test -race -short -timeout=5m ./...
 ./scripts/check-coverage.sh coverage.out
-# CI 要求总覆盖率 >= 70.0%。
+# CI 要求总覆盖率 >= 80.0%。
 go vet ./...
 staticcheck -checks 'all,-ST1000' ./...
 ```

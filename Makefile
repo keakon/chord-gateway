@@ -14,21 +14,27 @@ GO ?= go
 PKGS ?= ./...
 LOCAL ?= github.com/keakon/chord-gateway
 
-GOIMPORTS ?= goimports
-STATICCHECK ?= staticcheck
+GOIMPORTS_VERSION ?= v0.52.0
+STATICCHECK_VERSION ?= 2026.2.2
 VULNCHECK_VERSION ?= v1.11.0
 GOPLS_VERSION ?= v0.24.0
+# Keep CI tool binaries in a versioned host-specific directory so local gates
+# use the same releases without depending on whichever versions are on PATH.
+GO_TOOLS_DIR := $(shell $(GO) env GOCACHE)/chord-gateway-go-tools/$(GOIMPORTS_VERSION)-$(STATICCHECK_VERSION)-$(shell $(GO) env GOHOSTOS)-$(shell $(GO) env GOHOSTARCH)
+GOIMPORTS ?= $(GO_TOOLS_DIR)/goimports
+STATICCHECK ?= $(GO_TOOLS_DIR)/staticcheck
+export GOIMPORTS STATICCHECK
 # gopls runs on the host even when GOOS/GOARCH select another analysis target,
 # and the versioned directory keeps an older pin from being reused.
 GOPLS_DIR := $(shell $(GO) env GOCACHE)/chord-gateway-gopls/$(GOPLS_VERSION)-$(shell $(GO) env GOHOSTOS)-$(shell $(GO) env GOHOSTARCH)
 GOPLS ?= $(GOPLS_DIR)/gopls
 
-MIN_COVERAGE ?= 70.0
+MIN_COVERAGE ?= 80.0
 COVERAGE_FILE ?= coverage.out
 # Override to point at an existing checkout: CHORD_REPO=/path/to/chord make contract
 CHORD_REPO ?= ../chord
 
-.PHONY: help ci preflight build fmt fmt-check deps-check vuln-check test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
+.PHONY: help ci preflight build fmt fmt-check deps-check vuln-check go-tools-install test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
 
 help:
 	@echo "preflight   pre-push checks: formatting, module tidiness, vet, staticcheck, short tests"
@@ -63,17 +69,26 @@ build:
 preflight: GOTESTFLAGS := -short
 preflight: fmt-check deps-check vet staticcheck test-fast resource-scripts-check
 
-fmt:
-	$(GOIMPORTS) -w -local $(LOCAL) .
+fmt: go-tools-install
+	"$(GOIMPORTS)" -w -local $(LOCAL) .
 	$(GO) fmt ./...
 
-fmt-check:
-	@out="$$( $(GOIMPORTS) -l -local $(LOCAL) . )" || exit $$?; \
+fmt-check: go-tools-install
+	@out="$$( "$(GOIMPORTS)" -l -local $(LOCAL) . )" || exit $$?; \
 	if [[ -n "$$out" ]]; then \
 		echo "goimports formatting needed:"; \
 		echo "$$out"; \
 		echo "Run: make fmt"; \
 		exit 1; \
+	fi
+
+go-tools-install:
+	@mkdir -p '$(GO_TOOLS_DIR)'
+	@if [[ ! -x '$(GO_TOOLS_DIR)/goimports' ]]; then \
+		GOOS=$(shell $(GO) env GOHOSTOS) GOARCH=$(shell $(GO) env GOHOSTARCH) GOBIN='$(GO_TOOLS_DIR)' $(GO) install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION); \
+	fi
+	@if [[ ! -x '$(GO_TOOLS_DIR)/staticcheck' ]]; then \
+		GOOS=$(shell $(GO) env GOHOSTOS) GOARCH=$(shell $(GO) env GOHOSTARCH) GOBIN='$(GO_TOOLS_DIR)' $(GO) install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION); \
 	fi
 
 # A tidy-less go.mod is easy to land by accident and cheap to detect, so the
@@ -106,12 +121,12 @@ test-fast:
 	 fi; \
 	 TMPDIR="$$tmp" TMP="$$tmp" TEMP="$$tmp" $(GO) test "$${count_flags[@]}" "$${test_flags[@]}" $(PKGS)
 
-test-cover:
+test-cover: go-tools-install
 	COVERAGE_FILE=$(COVERAGE_FILE) MIN_COVERAGE=$(MIN_COVERAGE) ./scripts/check-go-quality.sh
 
 # check-go-quality.sh already runs vet and staticcheck; listed separately for
 # people who want to iterate on a single failure without waiting for coverage.
-quality:
+quality: go-tools-install
 	COVERAGE_FILE=$(COVERAGE_FILE) MIN_COVERAGE=$(MIN_COVERAGE) ./scripts/check-go-quality.sh
 
 race:
@@ -120,8 +135,8 @@ race:
 vet:
 	$(GO) vet ./...
 
-staticcheck:
-	$(STATICCHECK) -checks 'all,-ST1000' ./...
+staticcheck: go-tools-install
+	"$(STATICCHECK)" -checks 'all,-ST1000' ./...
 
 # Diagnoses only the files Go selects for the host platform. Do not replace this
 # with `git ls-files '*.go' | xargs gopls check`: that feeds build-tagged twins

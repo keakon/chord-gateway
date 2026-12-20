@@ -12,7 +12,7 @@ set -euo pipefail
 # Usage: check-coverage.sh [profile]   (COVERAGE_FILE overrides the default path)
 
 coverage_file="${1:-${COVERAGE_FILE:-coverage.out}}"
-min_coverage="${MIN_COVERAGE:-70.0}"
+min_coverage="${MIN_COVERAGE:-80.0}"
 
 if [[ ! -s "${coverage_file}" ]]; then
   echo "coverage profile not found: ${coverage_file}" >&2

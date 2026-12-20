@@ -5,27 +5,29 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$repo_root"
 
 coverage_file="${COVERAGE_FILE:-coverage.out}"
-min_coverage="${MIN_COVERAGE:-70.0}"
+min_coverage="${MIN_COVERAGE:-80.0}"
 test_timeout="${GO_TEST_TIMEOUT:-5m}"
+goimports_bin="${GOIMPORTS:-goimports}"
+staticcheck_bin="${STATICCHECK:-staticcheck}"
 
 if ! command -v go >/dev/null 2>&1; then
   echo "go not found in PATH" >&2
   exit 1
 fi
 
-if ! command -v staticcheck >/dev/null 2>&1; then
-  echo "staticcheck not found in PATH" >&2
+if ! command -v "$staticcheck_bin" >/dev/null 2>&1; then
+  echo "staticcheck not found: $staticcheck_bin" >&2
   exit 1
 fi
 
-if ! command -v goimports >/dev/null 2>&1; then
-  echo "goimports not found in PATH" >&2
-  echo "install with: go install golang.org/x/tools/cmd/goimports@latest" >&2
+if ! command -v "$goimports_bin" >/dev/null 2>&1; then
+  echo "goimports not found: $goimports_bin" >&2
+  echo "install with: go install golang.org/x/tools/cmd/goimports@v0.52.0" >&2
   exit 1
 fi
 
-echo "==> goimports -l -local github.com/keakon/chord-gateway ."
-goimports_diff="$(goimports -l -local github.com/keakon/chord-gateway . 2>/dev/null)"
+echo "==> $goimports_bin -l -local github.com/keakon/chord-gateway ."
+goimports_diff="$("$goimports_bin" -l -local github.com/keakon/chord-gateway . 2>/dev/null)"
 if [[ -n "$goimports_diff" ]]; then
   echo "goimports check failed: the following files need formatting:" >&2
   printf '%s\n' "$goimports_diff" >&2
@@ -59,8 +61,8 @@ MIN_COVERAGE="$min_coverage" ./scripts/check-coverage.sh "$coverage_file"
 echo "==> go vet ./..."
 go vet ./...
 
-echo "==> staticcheck -checks 'all,-ST1000' ./..."
-staticcheck -checks 'all,-ST1000' ./...
+echo "==> $staticcheck_bin -checks 'all,-ST1000' ./..."
+"$staticcheck_bin" -checks 'all,-ST1000' ./...
 
 echo "==> cross-repo contract gate"
 contract_repo="${CHORD_GATEWAY_CONTRACT_CHORD_REPO:-../chord}"
