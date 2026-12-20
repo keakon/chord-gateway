@@ -25,7 +25,7 @@ curl -fsSL https://github.com/keakon/chord-gateway/releases/latest/download/inst
 
 The script verifies the download against the release checksums and installs into `/usr/local/bin`. If that URL returns 404, the latest release does not ship the installer yet; see the [Cookbook](./docs/cookbook.md).
 
-Or install from source with Go 1.27.0 or later:
+Or install from source with Go 1.27.5 or later:
 
 ```bash
 go install github.com/keakon/chord-gateway@latest

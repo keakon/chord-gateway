@@ -10,7 +10,7 @@
 - Chinese version: [README_CN.md](./README_CN.md)
 - Documentation site: <https://keakon.github.io/chord-gateway/>
 - Full documentation: [docs/index.md](./docs/index.md)
-- Requires: Go 1.27.0+ and a `chord` build supporting the [current headless contract](./docs/compatibility.md)
+- Requires: Go 1.27.5+ and a `chord` build supporting the [current headless contract](./docs/compatibility.md)
 
 ## Features
 
@@ -102,7 +102,7 @@ See the [Telegram guide](./docs/telegram.md) for token setup, group privacy, and
 
 ## Support scope / known limitations
 
-- Source builds require Go 1.27.0+ and a separate `chord` binary. `chord-gateway` does not bundle Chord itself.
+- Source builds require Go 1.27.5+ and a separate `chord` binary. `chord-gateway` does not bundle Chord itself.
 - CI currently builds these targets: `darwin/amd64`, `darwin/arm64`, `linux/amd64`, `linux/arm64`, and `windows/amd64`.
 - All platforms select workspaces through explicit `chat_bindings`; the owner binds each target using its platform's [command entry point](./docs/pairing.md#later-bindings).
 - Feishu multi-workspace routing uses `ims.feishu.chat_bindings` to map chat IDs to workspace IDs. Inbound Feishu handling currently accepts text messages only; non-text messages are ignored.

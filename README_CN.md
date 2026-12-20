@@ -10,7 +10,7 @@
 - English: [README.md](./README.md)
 - 文档站: <https://keakon.github.io/chord-gateway/zh/>
 - 完整文档: [docs/index_CN.md](./docs/index_CN.md)
-- 运行要求：Go 1.27.0+，以及支持[当前 headless 协议](./docs/compatibility_CN.md)的 `chord` 构建
+- 运行要求：Go 1.27.5+，以及支持[当前 headless 协议](./docs/compatibility_CN.md)的 `chord` 构建
 
 ## 功能特性
 
@@ -102,7 +102,7 @@ Telegram 的 token、群 privacy 与部署步骤见[接入指南](./docs/telegra
 
 ## 支持范围 / 已知限制
 
-- 源码构建需要 Go 1.27.0+，并且需要单独安装 `chord` 二进制；`chord-gateway` 不会内置 Chord。
+- 源码构建需要 Go 1.27.5+，并且需要单独安装 `chord` 二进制；`chord-gateway` 不会内置 Chord。
 - 当前 CI 会构建这些目标：`darwin/amd64`、`darwin/arm64`、`linux/amd64`、`linux/arm64`、`windows/amd64`。
 - 所有平台都通过显式 `chat_bindings` 选择工作区；owner 使用对应平台的[命令入口](./docs/pairing_CN.md#后续绑定与切换)分别绑定各目标。
 - 飞书多 workspace 路由通过 `ims.feishu.chat_bindings` 把 chat ID 映射到 workspace ID。当前飞书入站处理只接受文本消息，非文本消息会被忽略。

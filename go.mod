@@ -1,6 +1,6 @@
 module github.com/keakon/chord-gateway
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/disgoorg/disgo v0.19.6

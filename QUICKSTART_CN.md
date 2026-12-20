@@ -25,7 +25,7 @@ curl -fsSL https://github.com/keakon/chord-gateway/releases/latest/download/inst
 
 脚本会按发布页的校验和验证下载，并安装到 `/usr/local/bin`。如果该 URL 返回 404，说明最新发布版还没带上安装脚本，详见 [Cookbook](./docs/cookbook_CN.md)。
 
-或使用 Go 1.27.0 或更高版本从源码安装：
+或使用 Go 1.27.5 或更高版本从源码安装：
 
 ```bash
 go install github.com/keakon/chord-gateway@latest

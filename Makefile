@@ -16,6 +16,7 @@ LOCAL ?= github.com/keakon/chord-gateway
 
 GOIMPORTS ?= goimports
 STATICCHECK ?= staticcheck
+VULNCHECK_VERSION ?= v1.11.0
 GOPLS_VERSION ?= v0.24.0
 # gopls runs on the host even when GOOS/GOARCH select another analysis target,
 # and the versioned directory keeps an older pin from being reused.
@@ -27,7 +28,7 @@ COVERAGE_FILE ?= coverage.out
 # Override to point at an existing checkout: CHORD_REPO=/path/to/chord make contract
 CHORD_REPO ?= ../chord
 
-.PHONY: help ci preflight build fmt fmt-check deps-check test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
+.PHONY: help ci preflight build fmt fmt-check deps-check vuln-check test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
 
 help:
 	@echo "preflight   pre-push checks: formatting, module tidiness, vet, staticcheck, short tests"
@@ -42,7 +43,7 @@ help:
 
 # Same Go checks CI runs. Docs checks stay in .githooks/pre-push and
 # .github/workflows/docs.yml because they depend on the changed paths.
-ci: fmt-check deps-check quality gopls-check build-matrix contract docs-check resource-scripts-check
+ci: fmt-check deps-check vuln-check quality gopls-check build-matrix contract docs-check resource-scripts-check
 
 # Release-style build: pure Go (no cgo), path-trimmed, and stripped.
 build:
@@ -79,6 +80,11 @@ fmt-check:
 # check is a hard diff rather than a warning.
 deps-check:
 	$(GO) mod tidy -diff
+
+# CI owns the vulnerability scan; `make ci` reproduces it locally. Kept out of
+# preflight because it downloads the advisory database and is slower than a push gate.
+vuln-check:
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(VULNCHECK_VERSION) ./...
 
 test:
 	$(GO) test -count=1 $(PKGS)
