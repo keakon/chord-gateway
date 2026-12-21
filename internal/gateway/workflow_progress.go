@@ -31,7 +31,7 @@ func cloneWorkflowRunOrder(order []string) []string {
 
 func workflowRunTerminal(status string) bool {
 	switch status {
-	case "succeeded", "partial_failure", "failed", "cancelled", "unknown":
+	case "succeeded", "partial_failure", "failed", "cancelled":
 		return true
 	default:
 		return false

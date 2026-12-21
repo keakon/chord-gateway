@@ -385,3 +385,19 @@ func TestFormatBindingStatusUsesUnknownWorkflowOmissionNotice(t *testing.T) {
 		t.Fatalf("status showed an exact count for unknown omissions: %q", text)
 	}
 }
+
+func TestWorkflowRunTerminalMatchesChordRunStatuses(t *testing.T) {
+	for status, want := range map[string]bool{
+		"succeeded":       true,
+		"partial_failure": true,
+		"failed":          true,
+		"cancelled":       true,
+		"running":         false,
+		"cancelling":      false,
+		"":                false,
+	} {
+		if got := workflowRunTerminal(status); got != want {
+			t.Errorf("workflowRunTerminal(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
