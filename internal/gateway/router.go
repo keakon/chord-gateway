@@ -545,13 +545,16 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 				return
 			}
 		}
-		// IM does not expose the start of text entry. Disable the Core timer before
-		// opening this answer channel; only the committed update permits display.
-		if q.Outcome == "" && (q.Timer == "armed" || q.Timer == "awaiting_presentation" || q.Timer == "suspended") {
+		// IM does not expose the start of text entry. Presentation cancels the Core
+		// timer of other questions but arms a fixed deadline for required ones, so
+		// an armed required question is already presented and may be displayed.
+		needsPresentation := q.Timer == "awaiting_presentation" || q.Timer == "suspended" ||
+			q.Timer == "armed" && q.ResponsePolicy != "user_required"
+		if q.Outcome == "" && needsPresentation {
 			if r.mgr != nil {
 				if proc := r.mgr.GetProcessForKey(key); proc != nil {
 					if err := proc.SendCommand(map[string]any{"type": "question", "action": "presented", "operation_id": fmt.Sprintf("gateway:presented:%s:%d", q.RequestID, q.Version), "request_id": q.RequestID, "version": q.Version, "binding_id": q.BindingID, "supports_interaction": false}); err != nil {
-						log.Warnf("failed to disable IM question timer error=%v", err)
+						log.Warnf("failed to confirm IM question presentation error=%v", err)
 						state.LastError = "Could not open question " + q.RequestID + ". Check /status to retry."
 						r.HandleChordEvent(key, "question_presentation_error", state)
 					}

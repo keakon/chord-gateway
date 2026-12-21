@@ -213,6 +213,35 @@ func TestQuestionIMEntryWaitsForCommittedTimerCancellation(t *testing.T) {
 	}
 }
 
+func TestQuestionIMEntryOpensRequiredQuestionAfterFixedDeadlineArms(t *testing.T) {
+	key := (processKey{workspaceID: "ws1", imType: "wechat", chatID: "chat1"}).String()
+	mgr := newTestChordManager(&config.Config{})
+	stdin := &captureWriteCloser{}
+	mgr.procs[key] = &ChordProcess{key: key, stdin: stdin}
+	sender := &stubIMAdapter{typ: "wechat"}
+	r := &NotificationRouter{mgr: mgr, adapter: sender}
+	q := &QuestionPayload{RequestID: "q-1", Version: 1, BindingID: "binding-1", Question: "Choose", ResponsePolicy: "user_required", Timer: "awaiting_presentation"}
+	state := ControlState{LastQuestion: q, Questions: map[string]*QuestionPayload{q.RequestID: q}}
+	r.HandleChordEvent(key, "question_request", state)
+	if len(sender.sent) != 0 || strings.Count(stdin.String(), `"action":"presented"`) != 1 || !strings.Contains(stdin.String(), `"supports_interaction":false`) {
+		t.Fatalf("required question opened before presentation: sent=%+v stdin=%s", sender.sent, stdin.String())
+	}
+	// Core commits a non-interactive required presentation as an armed fixed deadline.
+	next := *q
+	next.Version++
+	next.Timer = "armed"
+	state.LastQuestion = &next
+	state.Questions = map[string]*QuestionPayload{q.RequestID: &next}
+	r.HandleChordEvent(key, "question_updated", state)
+	r.HandleChordEvent(key, "question_updated", state)
+	if len(sender.sent) != 1 || sender.lastMessage().text == "" {
+		t.Fatalf("required entry missing or repeated: %+v", sender.sent)
+	}
+	if got := strings.Count(stdin.String(), `"action":"presented"`); got != 1 {
+		t.Fatalf("presented commands = %d, want 1: %s", got, stdin.String())
+	}
+}
+
 func TestQuestionHeadlessWireTerminalAndRevision(t *testing.T) {
 	p := &ChordProcess{}
 	// Exercise the documented headless frames directly, independently of the

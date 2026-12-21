@@ -122,10 +122,10 @@ Questions remain available by ID. You can answer later and continue ordinary cha
 
 - `/answer @<id> 1` selects an option; use `1,3` for multiple choices or `/answer @<id> <text>` for a custom answer. Omit the ID only when exactly one question is pending.
 - Feishu option buttons and multi-select forms answer their associated question ID.
-- `/question-interact <id>` disables timing.
+- `/question-interact <id>` disables timing for questions that do not require a user response; for a required question it restarts the five-minute deadline.
 - `/question-withdraw <id>` withdraws a requirement; `/question-replace <old> <new>` associates a replacement. `/new-task <text>` starts an independent task; `/question cancel-task` cancels the current task.
 
-IM cannot reliably detect text entry, so the gateway asks Chord to disable timing before offering an answer entry and waits for the committed update. Questions that require a user response (`user_required`) do not time out automatically. System defaults are labeled as adoption by the system and do not mean user consent.
+IM cannot reliably detect text entry, so the gateway reports each question as presented to Chord before offering an answer entry and waits for the committed update. Chord then disables timing for questions that do not require a user response. A question that requires one (`user_required`) gets a fixed five-minute deadline from presentation and closes as `no_response` if unanswered; you can still answer it later with `/answer @<id> <answer>`. System defaults are labeled as adoption by the system and do not mean user consent.
 
 If an explicit question ID is missing from the local cache, the gateway synchronizes with Chord before answering, including historical questions restored after a process restart. Synchronization failures and IDs absent from the current session are reported separately.
 

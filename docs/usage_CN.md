@@ -121,10 +121,10 @@ chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s
 
 - `/answer @<id> 1` 选择选项；多选用 `1,3`，自定义答案用 `/answer @<id> <text>`。只有唯一 pending 题时可省略 ID。
 - 飞书选项按钮或多选表单也可答题，卡片与题目 ID 关联。
-- `/question-interact <id>` 停用计时。
+- `/question-interact <id>` 对无需用户作答的问题停用计时；对必要作答的问题重新开始五分钟期限。
 - `/question-withdraw <id>` 撤回要求，`/question-replace <old> <new>` 关联替代决策。`/new-task <text>` 开始独立任务，`/question cancel-task` 取消当前任务。
 
-IM 无法可靠检测开始输入，因此 gateway 先请求 Chord 停用本题计时，收到可靠状态更新后才提供回答入口。需要用户作答的问题（`user_required`）不会自动超时。系统默认结果显示为系统采用，不表示用户同意。
+IM 无法可靠检测开始输入，因此 gateway 先向 Chord 报告题目已展示，收到可靠状态更新后才提供回答入口。无需用户作答的问题随后停用计时；需要用户作答的问题（`user_required`）从展示时开始固定计时五分钟，未作答则以 `no_response` 关闭，之后仍可用 `/answer @<id> <answer>` 补答。系统默认结果显示为系统采用，不表示用户同意。
 
 指定的问题 ID 不在本地缓存时，网关会先向 Chord 同步，包括进程重启后恢复的历史问题。同步失败与当前会话不存在该 ID 会分别提示。
 
