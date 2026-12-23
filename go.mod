@@ -7,7 +7,7 @@ require (
 	github.com/disgoorg/json/v2 v2.0.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/gorilla/websocket v1.5.3
-	github.com/keakon/golog v0.4.1
+	github.com/keakon/golog v0.5.0
 	github.com/larksuite/oapi-sdk-go/v3 v3.10.0
 	github.com/slack-go/slack v0.30.1
 	github.com/spf13/cobra v1.10.2
