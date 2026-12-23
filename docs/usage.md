@@ -100,6 +100,8 @@ To move a running TUI session into an IM chat:
 
 The gateway first checks the source. If Chord reports that the session does not exist in this workspace, that no running process holds it, that it runs in another workspace, or that it is not a TUI session, the reply says so and nothing changes; use `/resume <id>` for a session that is not running. After the check succeeds, takeover replaces the chat's current idle process like `/resume` does; inputs Chord already accepted stay in that session. A busy process must finish or be cancelled with `/cancel` first, and input with an unconfirmed outcome still blocks the takeover. To move the gateway session to a new TUI, run Chord from the same workspace on the gateway host:
 
+If the requested session is already running in this chat, `/takeover <session-id>` reports that no transfer is needed. Repeating the command does not start another transfer.
+
 ```sh
 chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s
 ```

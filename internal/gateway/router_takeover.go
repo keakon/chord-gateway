@@ -64,10 +64,6 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 		return
 	}
 	m := r.mgr
-	if !m.gatewayManagedSupported() {
-		r.sendTextForKey(key, chat, "⚠️ The configured Chord binary does not support session takeover. Ordinary sessions remain available.")
-		return
-	}
 	m.lifecycleGate.RLock()
 	release := m.acquireKeyLock(key)
 	if m.shuttingDown.Load() {
@@ -76,16 +72,35 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 		r.sendTextForKey(key, chat, "⚠️ Gateway is shutting down.")
 		return
 	}
-	if p := m.GetProcessForKey(key); p != nil {
-		if err := p.takeoverReplaceError(); err != nil && !(errors.Is(err, ErrSessionTransferred) && m.transferBlocked(key)) {
-			release()
-			m.lifecycleGate.RUnlock()
-			r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
-			return
+	p := m.GetProcessForKey(key)
+	if p != nil && !m.transferBlocked(key) && takeoverAlreadyRunning(p, cmd.SessionID) {
+		release()
+		m.lifecycleGate.RUnlock()
+		r.sendTextForKey(key, chat, "✅ Session is already running in this chat; no transfer is needed.")
+		return
+	}
+	if m.transferBlocked(key) {
+		release()
+		m.lifecycleGate.RUnlock()
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
+		return
+	}
+	if p != nil {
+		if err := p.takeoverReplaceError(); err != nil {
+			if !(errors.Is(err, ErrSessionTransferred) && m.transferBlocked(key)) {
+				release()
+				m.lifecycleGate.RUnlock()
+				r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
+				return
+			}
 		}
 	}
 	release()
 	m.lifecycleGate.RUnlock()
+	if !m.gatewayManagedSupported() {
+		r.sendTextForKey(key, chat, "⚠️ The configured Chord binary does not support session takeover. Ordinary sessions remain available.")
+		return
+	}
 	go r.prepareIncomingTakeover(ws, chat, key, cmd, operation)
 }
 
@@ -101,6 +116,23 @@ func takeoverReplaceErrorText(err error) string {
 		return "⚠️ " + ErrSessionTransferred.Error()
 	}
 	return err.Error()
+}
+
+func takeoverAlreadyRunning(p *ChordProcess, sessionID string) bool {
+	if p == nil || sessionID == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.readySignal != nil {
+		select {
+		case <-p.readySignal:
+		default:
+			return false
+		}
+	}
+	active := p.stdin != nil || p.cmd != nil && p.cmd.Process != nil && !p.exited
+	return active && !p.inputBlockedLocked() && p.state.SessionID == sessionID && p.expectedSessionID == "" && !p.readyPaused
 }
 
 // Workspace identity comes from Chord. Resolve it without holding lifecycle
@@ -130,7 +162,17 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	}
 	defer releaseChat()
 	if err != nil {
-		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText(takeoverPreflightReason(status), cmd.SessionID, plainCommandHint))
+		m.lifecycleGate.RLock()
+		release := m.acquireKeyLock(key)
+		current := m.GetProcessForKey(key)
+		alreadyRunning := current != nil && takeoverAlreadyRunning(current, cmd.SessionID)
+		release()
+		m.lifecycleGate.RUnlock()
+		if !alreadyRunning {
+			r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText(takeoverPreflightReason(status), cmd.SessionID, plainCommandHint))
+			return
+		}
+		r.sendTextForKey(key, chat, "✅ Session is already running in this chat; no transfer is needed.")
 		return
 	}
 	if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
@@ -145,8 +187,8 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 		r.sendTextForKey(key, chat, "⚠️ Gateway is shutting down.")
 		return
 	}
-	previous, exists, err := m.transfers.Get(key)
-	if err != nil {
+	previous, exists, storeErr := m.transfers.Get(key)
+	if storeErr != nil {
 		releaseBinding()
 		r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
 		return
@@ -171,13 +213,14 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	status.SourceRuntimeID = ""
 	status.SourceSessionEpoch = 0
 	record := sessionTransfer{Status: status, Direction: "incoming"}
+	var persistErr error
 	if supersede {
-		err = m.transfers.replace(key, record, previous.Status.TransferID)
+		persistErr = m.transfers.replace(key, record, previous.Status.TransferID)
 	} else {
-		err = m.transfers.update(key, &record, "")
+		persistErr = m.transfers.update(key, &record, "")
 	}
 	releaseBinding()
-	if err != nil {
+	if persistErr != nil {
 		r.sendTextForKey(key, chat, "❌ Could not persist the transfer guard; no transfer was started.")
 		return
 	}

@@ -99,6 +99,8 @@ Chord 始终未回复的 `/queue` 改动会提示为「未确认」而不是失�
 
 gateway 会先检查源端。如果 Chord 报告当前工作区没有该会话、没有运行中的进程持有它、它属于其他工作区，或它不是 TUI 会话，回复会说明原因且不做任何改变；未运行的会话请用 `/resume <id>`。检查通过后，接管会像 `/resume` 一样替换聊天当前空闲的进程，Chord 已接纳的输入留在原会话。进程忙碌时须先等待结束或用 `/cancel` 取消，结果未确认的输入仍会阻止接管。从 gateway 移交到新 TUI 时，在 gateway 所在主机的同一工作区运行：
 
+如果目标会话已经在当前聊天运行，`/takeover <session-id>` 会提示无需移交；重复发送不会再次启动移交。
+
 ```sh
 chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s
 ```

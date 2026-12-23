@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -214,6 +215,101 @@ func TestStaleCardCannotReachReplacementBinding(t *testing.T) {
 	}
 }
 
+func TestRepeatedTakeoverForRunningSessionIsIdempotent(t *testing.T) {
+	m, p, _ := newTakeoverTestProcess(t)
+	router := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "wechat"}
+	router.SetAdapter(adapter)
+	t.Cleanup(router.Close)
+	calls := 0
+	m.takeoverCLI = func(context.Context, string, takeoverRequest) (TransferStatus, error) {
+		calls++
+		return TransferStatus{}, errors.New("takeover CLI must not be called")
+	}
+
+	router.handleTakeover(&m.Config().Workspaces[0], "chat", p.key, parseTakeoverCommand("session-1"))
+
+	if calls != 0 || m.GetProcessForKey(p.key) != p || m.transferBlocked(p.key) {
+		t.Fatalf("calls=%d process_changed=%v blocked=%v", calls, m.GetProcessForKey(p.key) != p, m.transferBlocked(p.key))
+	}
+	requireContains(t, adapter.lastMessage().text, "already running in this chat")
+}
+
+func TestTakeoverPreflightRejectionBecomesIdempotentWhenSessionStartsLocally(t *testing.T) {
+	m := newTestChordManager(testConfig())
+	m.transfers = newSessionTransferStore(t.TempDir())
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	cfg := m.Config()
+	m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+		p := &ChordProcess{mgr: m, key: key, stdin: &captureWriteCloser{}, state: ControlState{SessionID: req.SessionID}, readySignal: make(chan struct{})}
+		close(p.readySignal)
+		m.procs[key] = p
+		status := takeoverTestRecord(transferStatePreflight).Status
+		status.TransferID, status.SessionID = req.TransferID, req.SessionID
+		return status, errors.New("wrong_owner_kind: runtime is not local TUI")
+	}
+	router := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "wechat"}
+	router.SetAdapter(adapter)
+	t.Cleanup(router.Close)
+
+	router.prepareIncomingTakeover(&cfg.Workspaces[0], "chat", key, parseTakeoverCommand("session-1"), testChatOperation(t, m, key))
+
+	if m.transferBlocked(key) || m.GetProcessForKey(key) == nil {
+		t.Fatal("preflight rejection blocked the process that started during the check")
+	}
+	requireContains(t, adapter.lastMessage().text, "already running in this chat")
+}
+
+func TestTakeoverPreflightRejectionForSessionInAnotherChatIsPreserved(t *testing.T) {
+	m := newTestChordManager(testConfig())
+	m.transfers = newSessionTransferStore(t.TempDir())
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+		status := takeoverTestRecord(transferStatePreflight).Status
+		status.TransferID, status.SessionID, status.Workspace = req.TransferID, req.SessionID, m.Config().Workspaces[0].Path
+		status.TargetKind, status.TargetInstanceID = "gateway", req.TargetInstanceID
+		status.ErrorCode, status.Message = "wrong_owner_kind", "runtime is not gateway-managed"
+		return status, errors.New("wrong_owner_kind: runtime is not gateway-managed")
+	}
+	router := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "wechat"}
+	router.SetAdapter(adapter)
+	t.Cleanup(router.Close)
+
+	router.prepareIncomingTakeover(&m.Config().Workspaces[0], "chat", key, parseTakeoverCommand("session-2"), testChatOperation(t, m, key))
+
+	requireContains(t, adapter.lastMessage().text, "Chord does not run session session-2 in a local TUI")
+}
+
+func TestTakeoverDoesNotHideExistingTransferForSameSession(t *testing.T) {
+	m, p, _ := newTakeoverTestProcess(t)
+	record := takeoverTestRecord("draining")
+	record.Status.SessionID = "session-1"
+	if err := m.transfers.update(p.key, &record, ""); err != nil {
+		t.Fatal(err)
+	}
+	var starts atomic.Int32
+	m.takeoverCLI = func(context.Context, string, takeoverRequest) (TransferStatus, error) {
+		starts.Add(1)
+		return TransferStatus{}, errors.New("existing transfer should block takeover")
+	}
+	router := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "wechat"}
+	router.SetAdapter(adapter)
+	t.Cleanup(router.Close)
+
+	router.handleTakeover(&m.Config().Workspaces[0], "chat", p.key, parseTakeoverCommand("session-1"))
+
+	requireContains(t, adapter.lastMessage().text, "already blocks this chat")
+	if starts.Load() != 0 {
+		t.Fatalf("existing transfer dispatched %d start requests", starts.Load())
+	}
+	if !m.transferBlocked(p.key) {
+		t.Fatal("existing transfer guard was cleared")
+	}
+}
+
 func TestTakeoverTargetPreflightRejectsBusyOwnedOrFailedGuardWriter(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "guard writer failure", true: "busy owned target"}[active], func(t *testing.T) {
@@ -221,9 +317,9 @@ func TestTakeoverTargetPreflightRejectsBusyOwnedOrFailedGuardWriter(t *testing.T
 			m := newTestChordManager(cfg)
 			m.transfers = newSessionTransferStore(t.TempDir())
 			key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
-			calls := 0
+			var preflights atomic.Int32
 			m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
-				calls++
+				preflights.Add(1)
 				if req.Action != transferStatePreflight {
 					t.Errorf("guard writer failure contacted source with %q", req.Action)
 				}
@@ -240,17 +336,18 @@ func TestTakeoverTargetPreflightRejectsBusyOwnedOrFailedGuardWriter(t *testing.T
 			router := NewNotificationRouter(m)
 			adapter := &stubIMAdapter{typ: "wechat"}
 			router.SetAdapter(adapter)
+			t.Cleanup(router.Close)
 			cmd := parseTakeoverCommand("session-1 --timeout 0")
 			if active {
 				router.handleTakeover(&cfg.Workspaces[0], "chat", key, cmd)
-				if calls != 0 {
+				if preflights.Load() != 0 {
 					t.Fatal("busy binding contacted source")
 				}
 				requireContains(t, adapter.lastMessage().text, "/cancel")
 			} else {
 				router.prepareIncomingTakeover(&cfg.Workspaces[0], "chat", key, cmd, testChatOperation(t, router.mgr, key))
-				if calls != 1 || m.transferBlocked(key) {
-					t.Fatalf("preflight calls=%d blocked=%v", calls, m.transferBlocked(key))
+				if preflights.Load() != 1 || m.transferBlocked(key) {
+					t.Fatalf("preflight calls=%d blocked=%v", preflights.Load(), m.transferBlocked(key))
 				}
 				requireContains(t, adapter.lastMessage().text, "no transfer was started")
 			}
@@ -270,30 +367,55 @@ func TestIncomingTakeoverReplacesOutgoingGuardOnly(t *testing.T) {
 			if err := m.transfers.update(key, &previous, ""); err != nil {
 				t.Fatal(err)
 			}
-			calls := 0
+			var starts atomic.Int32
+			startCalled := make(chan struct{})
+			var startOnce sync.Once
 			m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
-				calls++
 				status := takeoverTestRecord(transferStatePreflight).Status
 				status.TransferID, status.SessionID, status.Workspace = req.TransferID, req.SessionID, cfg.Workspaces[0].Path
 				status.SourceRuntimeID, status.TargetKind, status.TargetInstanceID = "source", "gateway", req.TargetInstanceID
+				if req.Action == "start" {
+					starts.Add(1)
+					startOnce.Do(func() { close(startCalled) })
+					status.State = "draining"
+				}
 				return status, nil
 			}
 			router := NewNotificationRouter(m)
 			adapter := &stubIMAdapter{typ: "wechat"}
 			router.SetAdapter(adapter)
+			t.Cleanup(router.Close)
 			router.prepareIncomingTakeover(&cfg.Workspaces[0], "chat", key, parseTakeoverCommand("session-1 --timeout 0"), testChatOperation(t, m, key))
+			if direction == "outgoing" {
+				deadline := time.After(time.Second)
+				for {
+					guard, ok, _ := m.transfers.Get(key)
+					if ok && guard.Direction == "incoming" {
+						break
+					}
+					select {
+					case <-deadline:
+						t.Fatal("incoming transfer guard was not persisted")
+					case <-time.After(time.Millisecond):
+					}
+				}
+				select {
+				case <-startCalled:
+				case <-time.After(time.Second):
+					t.Fatal("start request was not dispatched")
+				}
+			}
 			guard, ok, err := m.transfers.Get(key)
 			if err != nil || !ok {
 				t.Fatalf("guard = %#v, %v", guard, err)
 			}
 			if direction == "outgoing" {
-				if calls != 1 || guard.Direction != "incoming" || guard.Status.TransferID == previous.Status.TransferID {
-					t.Fatalf("outgoing guard was not replaced: calls=%d guard=%#v", calls, guard)
+				if starts.Load() != 1 || guard.Direction != "incoming" || guard.Status.TransferID == previous.Status.TransferID {
+					t.Fatalf("outgoing guard was not replaced: starts=%d guard=%#v", starts.Load(), guard)
 				}
-			} else if calls != 1 || guard.Status.TransferID != previous.Status.TransferID || !strings.Contains(adapter.lastMessage().text, "already blocks") {
-				t.Fatalf("incoming guard was replaced: calls=%d guard=%#v message=%q", calls, guard, adapter.lastMessage().text)
+			} else if starts.Load() != 0 || guard.Status.TransferID != previous.Status.TransferID || !strings.Contains(adapter.lastMessage().text, "already blocks") {
+				t.Fatalf("incoming guard was replaced: starts=%d guard=%#v message=%q", starts.Load(), guard, adapter.lastMessage().text)
 			}
-			router.Close()
 		})
 	}
 }
