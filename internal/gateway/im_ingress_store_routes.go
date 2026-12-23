@@ -57,7 +57,7 @@ func (s *IngressStore) beginRouteChange(ctx context.Context, id im.ChatIdentity,
 	defer s.mu.Unlock()
 	route := s.routes[id]
 	for _, r := range s.routePending(id) {
-		if recoveryID != "" && r.AuthorizationDigest == route.AuthorizationDigest && ingressUnknownTakeoverActivation(r, recoveryID) {
+		if recoveryID != "" && r.AuthorizationDigest == route.AuthorizationDigest && ingressUnknownTakeover(r, recoveryID) {
 			continue
 		}
 		// A queued task owns the route; a queued control can be re-targeted or

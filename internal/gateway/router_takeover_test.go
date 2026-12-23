@@ -286,6 +286,42 @@ func TestFailedExplicitSessionChangeKeepsTransferGuard(t *testing.T) {
 	}
 }
 
+func TestConsoleSessionChangeReplacesPendingIncomingTransfer(t *testing.T) {
+	for _, state := range []string{"draining", "save_failed"} {
+		for _, command := range []string{"/new", "/resume replacement"} {
+			t.Run(state+" "+command, func(t *testing.T) {
+				cfg := testConfig()
+				cfg.Workspaces[0].Path = t.TempDir()
+				cfg.ChordPath = makeFakeChordBinary(t, "ready:replacement")
+				m := newTestChordManager(cfg)
+				m.transfers = newSessionTransferStore(t.TempDir())
+				m.pins = newSessionPinStore(t.TempDir())
+				defer m.StopAll(time.Second)
+				key := (processKey{workspaceID: "test", imType: "console", chatID: "console"}).String()
+				record := takeoverTestRecord(state)
+				record.Direction, record.Status.TargetKind = "incoming", "gateway"
+				record.Status.Workspace = cfg.Workspaces[0].Path
+				if err := m.transfers.update(key, &record, ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.pins.Set(pinKeyForBinding(key), "session-1"); err != nil {
+					t.Fatal(err)
+				}
+
+				r := NewNotificationRouter(m)
+				adapter := &stubIMAdapter{typ: "console"}
+				r.SetAdapter(adapter)
+				r.HandleIncomingMessage(im.IncomingMessage{IMType: "console", ChatID: "console", Text: command})
+
+				if m.transferBlocked(key) || m.pins.Get(pinKeyForBinding(key)) != "replacement" || m.GetProcessForKey(key) == nil {
+					t.Fatal("explicit session change did not replace the pending incoming transfer")
+				}
+				requireContains(t, adapter.lastMessage().text, "binding reopened")
+			})
+		}
+	}
+}
+
 func TestIncomingRejectedTransferClearsOnlyConfirmedIdentity(t *testing.T) {
 	for _, state := range []string{transferStatePreflight, transferStatePrepareFailed, "status_unknown"} {
 		for _, changed := range []bool{false, true} {

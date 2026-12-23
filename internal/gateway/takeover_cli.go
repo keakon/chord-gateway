@@ -80,7 +80,13 @@ func runTakeoverCLI(ctx context.Context, binary string, req takeoverRequest) (Tr
 	if decodeErr := json.Unmarshal(out.data, &status); decodeErr != nil {
 		return status, fmt.Errorf("takeover CLI returned no valid status: %w", errors.Join(err, decodeErr))
 	}
-	if status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.Workspace == "" || req.Action != transferStatePreflight && status.Workspace != req.Workspace || req.TargetInstanceID != "" && (status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID) {
+	diagnostic := status.State == "status_unknown"
+	targetMismatch := req.TargetInstanceID != "" &&
+		(status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID)
+	if diagnostic && status.TargetKind == "" && status.TargetInstanceID == "" {
+		targetMismatch = false
+	}
+	if status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.Workspace == "" || req.Action != transferStatePreflight && status.Workspace != req.Workspace || targetMismatch {
 		return TransferStatus{}, errors.New("stale_source: coordinator identity mismatch")
 	}
 	if len(status.Blockers) > 64 {

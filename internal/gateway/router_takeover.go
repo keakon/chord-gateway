@@ -324,10 +324,15 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			return false
 		}
 		if status.TransferID != "" {
-			if status.TransferID != record.Status.TransferID || status.SessionID != record.Status.SessionID || status.Workspace != record.Status.Workspace || record.Status.TargetKind != status.TargetKind || record.Status.TargetInstanceID != status.TargetInstanceID || record.Status.SourceRuntimeID != "" && !sameTransferIdentity(record.Status, status) {
+			normalized, statusMatches := normalizeTakeoverStatus(record.Status, status)
+			if !statusMatches && matchesTakeoverStatusBeforeSourceIdentity(record.Status, status) {
+				normalized, statusMatches = status, true
+			}
+			if !statusMatches {
 				r.sendTextForKey(key, chat, "⚠️ stale_source: transfer identity changed. Binding remains blocked.")
 				return false
 			}
+			status = normalized
 			record.Status = status
 			if record.Direction == "outgoing" && status.State == transferStatePrepareFailed {
 				if err = m.reopenUnfrozenSource(key, status); err != nil {

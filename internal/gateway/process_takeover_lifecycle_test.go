@@ -243,3 +243,59 @@ func TestShutdownInterruptsGuardedTargetReadinessWait(t *testing.T) {
 		})
 	}
 }
+
+// An explicit session change stops the transfer's own source or target like an
+// exit, but never a process that the transfer does not own.
+func TestExplicitReplacementStopsOnlyTransferOwnedProcess(t *testing.T) {
+	for _, owner := range []string{"incoming target", "outgoing source", "unrelated process"} {
+		t.Run(owner, func(t *testing.T) {
+			m, key, record, _ := newTakeoverLifecycleManager(t, true)
+			release := m.acquireKeyLock(key)
+			old, err := m.spawnWithArgsForKeyLocked(key)
+			release()
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-old.readySignal:
+			case <-time.After(5 * time.Second):
+				t.Fatal("original process did not become ready")
+			}
+			switch owner {
+			case "incoming target":
+				record.Direction, record.Status.TargetKind = "incoming", "gateway"
+				old.mu.Lock()
+				old.restoringTransferID, old.readyPaused = record.Status.TransferID, true
+				old.mu.Unlock()
+			case "unrelated process":
+				record.Direction, record.Status.TargetKind = "incoming", "gateway"
+			case "outgoing source":
+				old.mu.Lock()
+				status := record.Status
+				status.State = "draining"
+				old.transfer, old.state.Busy = &status, true
+				record.Status, record.BindingInstanceID = status, old.bindingInstanceID
+				old.mu.Unlock()
+			}
+			if err := m.transfers.update(key, &record, record.Status.TransferID); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err = m.replaceBlockedBinding(ctx, key, "")
+			if owner == "unrelated process" {
+				if !errors.Is(err, ErrSessionTransferred) || !old.Alive() || m.GetProcessForKey(key) != old || !m.transferBlocked(key) {
+					t.Fatalf("replacement stopped a process the transfer does not own: err=%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("explicit replacement did not outrank the transfer: %v", err)
+			}
+			current := m.GetProcessForKey(key)
+			if current == nil || current == old || old.Alive() || m.transferBlocked(key) || m.pins.Get(key) != "session-2" {
+				t.Fatal("transfer-owned process was not replaced like an exit")
+			}
+		})
+	}
+}

@@ -48,6 +48,50 @@ func sameTransferIdentity(a, b TransferStatus) bool {
 	return a.TransferID == b.TransferID && a.SessionID == b.SessionID && a.SourceRuntimeID == b.SourceRuntimeID && a.SourceSessionEpoch == b.SourceSessionEpoch && a.Workspace == b.Workspace && a.TargetKind == b.TargetKind && a.TargetInstanceID == b.TargetInstanceID
 }
 
+// A status_unknown response may omit the source and target identity because
+// the coordinator could not load the session. The transfer and session IDs,
+// plus the workspace, still bind the diagnostic to the captured guard. Keep
+// the last known evidence instead of replacing it with empty fields.
+func mergeTakeoverDiagnosticStatus(previous, observed TransferStatus) (TransferStatus, bool) {
+	if observed.State != "status_unknown" ||
+		previous.TransferID == "" || previous.TransferID != observed.TransferID ||
+		previous.SessionID == "" || previous.SessionID != observed.SessionID ||
+		previous.Workspace == "" || previous.Workspace != observed.Workspace {
+		return TransferStatus{}, false
+	}
+	if observed.SourceRuntimeID != "" && observed.SourceRuntimeID != previous.SourceRuntimeID ||
+		observed.SourceSessionEpoch != 0 && observed.SourceSessionEpoch != previous.SourceSessionEpoch ||
+		observed.BindingInstanceID != "" && observed.BindingInstanceID != previous.BindingInstanceID ||
+		observed.TargetKind != "" && observed.TargetKind != previous.TargetKind ||
+		observed.TargetInstanceID != "" && observed.TargetInstanceID != previous.TargetInstanceID {
+		return TransferStatus{}, false
+	}
+	merged := previous
+	merged.State = observed.State
+	merged.ErrorCode = observed.ErrorCode
+	merged.Message = observed.Message
+	if observed.RecoverableAction != "" {
+		merged.RecoverableAction = observed.RecoverableAction
+	}
+	return merged, true
+}
+
+func normalizeTakeoverStatus(previous, observed TransferStatus) (TransferStatus, bool) {
+	if sameTransferIdentity(previous, observed) {
+		return observed, true
+	}
+	return mergeTakeoverDiagnosticStatus(previous, observed)
+}
+
+func matchesTakeoverStatusBeforeSourceIdentity(previous, observed TransferStatus) bool {
+	return previous.SourceRuntimeID == "" &&
+		previous.TransferID == observed.TransferID &&
+		previous.SessionID == observed.SessionID &&
+		previous.Workspace == observed.Workspace &&
+		previous.TargetKind == observed.TargetKind &&
+		previous.TargetInstanceID == observed.TargetInstanceID
+}
+
 // Preparation closes input on the same mutex used for every stdin command.
 // Persistence and lifecycle serialization finish before sending the ordered ACK.
 func (p *ChordProcess) processTransferEnvelope(env *HeadlessEnvelope) {
@@ -232,7 +276,7 @@ func (p *ChordProcess) recordTransferExit(code int) bool {
 	case "", "preparing", "draining", "saving":
 		status.State, status.ErrorCode = "status_unknown", "status_unknown"
 		status.Message = "Source exited before a saved checkpoint was confirmed. Check the session before resuming or resending input."
-		status.RecoverableAction = "manual-recovery"
+		status.RecoverableAction = transferActionManualRecovery
 		status.Blockers, status.BlockerCount = nil, 0
 		record.Interrupted = true
 	default:
@@ -443,6 +487,18 @@ func (p *ChordProcess) transferActive() bool {
 	return p.inputBlockedLocked()
 }
 
+// ownsTransferLocked reports whether p is the local source or target of the
+// transfer that guards its binding.
+func (p *ChordProcess) ownsTransferLocked(record sessionTransfer) bool {
+	switch record.Direction {
+	case "incoming":
+		return p.restoringTransferID != "" && p.restoringTransferID == record.Status.TransferID
+	case "outgoing":
+		return record.BindingInstanceID != "" && p.bindingInstanceID == record.BindingInstanceID
+	}
+	return false
+}
+
 func transferRestoreArgs(args []string) (id, instance string) {
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
@@ -478,19 +534,23 @@ func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session s
 	if !ok {
 		return ErrSessionTransferred
 	}
-	if len(expectedID) != 0 && record.Direction == "incoming" && (ingressTakeoverPending(record.Status.State) || record.Status.State == "save_failed") {
-		return ErrSessionTransferred
-	}
+	// An explicit session change outranks the transfer in every state. The
+	// gateway abandons its side as if that side exited: it stops its own
+	// source or target below and leaves the remote side and the session to
+	// Chord, where the session stays resumable.
 	if p := m.GetProcessForKey(key); p != nil {
+		p.mu.RLock()
+		owned := p.ownsTransferLocked(record)
+		p.mu.RUnlock()
 		// A persisted incoming guard cannot authorize discarding an unrelated
 		// disconnected session's unresolved input evidence.
-		if record.Direction == "incoming" && p.restoringTransferID != record.Status.TransferID {
+		if record.Direction == "incoming" && !owned {
 			if err := p.guardedInputError(); err != nil {
 				return err
 			}
 		}
-		if ingressTakeoverProcessActive(p) {
-			return fmt.Errorf("source or target is still active: %w", ErrSessionTransferred)
+		if !owned && ingressTakeoverProcessActive(p) {
+			return fmt.Errorf("another process owns this binding: %w", ErrSessionTransferred)
 		}
 	}
 	args := []string{}

@@ -661,6 +661,133 @@ func TestActivatedTransferWithMissingPinFailsClosed(t *testing.T) {
 	}
 }
 
+func TestTakeoverDiagnosticMergePreservesEvidence(t *testing.T) {
+	previous := takeoverTestRecord("draining").Status
+	previous.TargetKind = "gateway"
+	previous.PendingInputs = 2
+	previous.Blockers = []TransferBlocker{{OwnerTaskID: "main", Type: "llm", Description: "execution is still running"}}
+	previous.BlockerCount = 1
+	previous.CheckpointID = "checkpoint-1"
+	previous.RecoverableAction = "status"
+	observed := TransferStatus{
+		TransferID: previous.TransferID,
+		SessionID:  previous.SessionID,
+		Workspace:  previous.Workspace,
+		State:      "status_unknown",
+		ErrorCode:  "status_unknown",
+		Message:    "session directory is unavailable",
+	}
+	merged, ok := normalizeTakeoverStatus(previous, observed)
+	if !ok {
+		t.Fatal("status_unknown diagnostic was not matched")
+	}
+	if merged.State != "status_unknown" || merged.ErrorCode != "status_unknown" || merged.Message != observed.Message ||
+		merged.TransferID != previous.TransferID || merged.SessionID != previous.SessionID || merged.Workspace != previous.Workspace ||
+		merged.SourceRuntimeID != previous.SourceRuntimeID || merged.SourceSessionEpoch != previous.SourceSessionEpoch ||
+		merged.BindingInstanceID != previous.BindingInstanceID || merged.TargetKind != previous.TargetKind || merged.TargetInstanceID != previous.TargetInstanceID ||
+		merged.PendingInputs != previous.PendingInputs || merged.BlockerCount != previous.BlockerCount || len(merged.Blockers) != 1 || merged.Blockers[0] != previous.Blockers[0] ||
+		merged.CheckpointID != previous.CheckpointID || merged.RecoverableAction != previous.RecoverableAction {
+		t.Fatalf("status_unknown merge lost recorded evidence: %+v", merged)
+	}
+	observed.RecoverableAction = "retry"
+	merged, ok = mergeTakeoverDiagnosticStatus(previous, observed)
+	if !ok || merged.RecoverableAction != "retry" {
+		t.Fatalf("diagnostic recoverable action = %+v, ok=%v", merged, ok)
+	}
+}
+
+func TestTakeoverDiagnosticMergeRejectsIdentityConflicts(t *testing.T) {
+	previous := takeoverTestRecord("draining").Status
+	previous.TargetKind = "gateway"
+	base := TransferStatus{
+		TransferID: previous.TransferID,
+		SessionID:  previous.SessionID,
+		Workspace:  previous.Workspace,
+		State:      "status_unknown",
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*TransferStatus)
+	}{
+		{name: "transfer id", mutate: func(s *TransferStatus) { s.TransferID = "other-transfer" }},
+		{name: "session id", mutate: func(s *TransferStatus) { s.SessionID = "other-session" }},
+		{name: "workspace", mutate: func(s *TransferStatus) { s.Workspace = "/other-workspace" }},
+		{name: "source runtime", mutate: func(s *TransferStatus) { s.SourceRuntimeID = "other-runtime" }},
+		{name: "source epoch", mutate: func(s *TransferStatus) { s.SourceSessionEpoch = 9 }},
+		{name: "binding instance", mutate: func(s *TransferStatus) { s.BindingInstanceID = "other-binding" }},
+		{name: "target kind", mutate: func(s *TransferStatus) { s.TargetKind = "tui" }},
+		{name: "target instance", mutate: func(s *TransferStatus) { s.TargetInstanceID = "other-target" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := base
+			tc.mutate(&observed)
+			if _, ok := mergeTakeoverDiagnosticStatus(previous, observed); ok {
+				t.Fatalf("conflicting diagnostic merged: %+v", observed)
+			}
+			if _, ok := normalizeTakeoverStatus(previous, observed); ok {
+				t.Fatalf("conflicting diagnostic normalized: %+v", observed)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*TransferStatus)
+	}{
+		{name: "missing previous transfer", mutate: func(s *TransferStatus) { s.TransferID = "" }},
+		{name: "missing previous session", mutate: func(s *TransferStatus) { s.SessionID = "" }},
+		{name: "missing previous workspace", mutate: func(s *TransferStatus) { s.Workspace = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prior := previous
+			tc.mutate(&prior)
+			if _, ok := mergeTakeoverDiagnosticStatus(prior, base); ok {
+				t.Fatalf("incomplete previous status merged: %+v", prior)
+			}
+		})
+	}
+	nonDiagnostic := base
+	nonDiagnostic.State = "draining"
+	if _, ok := mergeTakeoverDiagnosticStatus(previous, nonDiagnostic); ok {
+		t.Fatalf("non-diagnostic status merged: %+v", nonDiagnostic)
+	}
+}
+
+func TestTakeoverStatusMatchesBeforeSourceIdentity(t *testing.T) {
+	previous := takeoverTestRecord("draining").Status
+	previous.TargetKind = "gateway"
+	previous.SourceRuntimeID = ""
+	previous.SourceSessionEpoch = 0
+	observed := previous
+	observed.SourceRuntimeID = "runtime-source"
+	observed.SourceSessionEpoch = 7
+	if !matchesTakeoverStatusBeforeSourceIdentity(previous, observed) {
+		t.Fatal("matching pre-identity status was rejected")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*TransferStatus)
+	}{
+		{name: "transfer id", mutate: func(s *TransferStatus) { s.TransferID = "other-transfer" }},
+		{name: "session id", mutate: func(s *TransferStatus) { s.SessionID = "other-session" }},
+		{name: "workspace", mutate: func(s *TransferStatus) { s.Workspace = "/other-workspace" }},
+		{name: "target kind", mutate: func(s *TransferStatus) { s.TargetKind = "tui" }},
+		{name: "target instance", mutate: func(s *TransferStatus) { s.TargetInstanceID = "other-target" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := observed
+			tc.mutate(&got)
+			if matchesTakeoverStatusBeforeSourceIdentity(previous, got) {
+				t.Fatalf("mismatched status matched: %+v", got)
+			}
+		})
+	}
+	withSource := previous
+	withSource.SourceRuntimeID = "runtime-source"
+	if matchesTakeoverStatusBeforeSourceIdentity(withSource, observed) {
+		t.Fatal("status with recorded source identity was matched by fallback")
+	}
+}
+
 func TestRestoredReadyDistinguishesZeroEpochFromMissingEpoch(t *testing.T) {
 	for _, present := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "zero"}[present], func(t *testing.T) {

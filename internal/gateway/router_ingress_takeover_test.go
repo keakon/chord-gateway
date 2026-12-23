@@ -17,8 +17,8 @@ import (
 )
 
 func TestIngressTakeoverStartUsesAuthoritativeResult(t *testing.T) {
-	for _, unknown := range []bool{false, true} {
-		t.Run(map[bool]string{false: "submitted", true: "unknown"}[unknown], func(t *testing.T) {
+	for _, outcome := range []string{"submitted", "unknown", "diagnostic"} {
+		t.Run(outcome, func(t *testing.T) {
 			cfg := testConfig()
 			cfg.Workspaces[0].Path = t.TempDir()
 			m := newTestChordManager(cfg)
@@ -44,10 +44,14 @@ func TestIngressTakeoverStartUsesAuthoritativeResult(t *testing.T) {
 				if err != nil || !ok || !sameTransferIdentity(guard.Status, original) {
 					t.Fatal("mutating start lacked frozen durable source guard")
 				}
-				if unknown {
+				if outcome == "unknown" {
 					return TransferStatus{}, errors.New("disconnected")
 				}
 				status := original
+				if outcome == "diagnostic" {
+					status.State, status.ErrorCode = "status_unknown", "status_unknown"
+					return status, errors.New("source status unavailable")
+				}
 				status.State = "draining"
 				return status, nil
 			}
@@ -55,7 +59,7 @@ func TestIngressTakeoverStartUsesAuthoritativeResult(t *testing.T) {
 			msg.SetAdmissionTicket(&im.AdmissionTicket{Identity: im.ChatIdentity{Platform: "wechat", AccountID: "bot", ChatID: "chat"}})
 			result := r.dispatchIngressTakeover(context.Background(), msg, key, im.IMCommand{Type: "takeover", Action: "start", SessionID: "session", Timeout: new(time.Duration)}, nil)
 			want := im.IngressSubmitted
-			if unknown {
+			if outcome != "submitted" {
 				want = im.IngressUnknown
 			}
 			after, err := r.ingressStore.GetRoute(identity)
@@ -70,6 +74,14 @@ func TestIngressTakeoverStartUsesAuthoritativeResult(t *testing.T) {
 			}
 			if result.State != want || calls != 2 || !m.transferBlocked(key) {
 				t.Fatalf("result=%+v calls=%d", result, calls)
+			}
+			if outcome == "diagnostic" {
+				status := im.IMCommand{Type: "takeover", Action: "status"}
+				result := r.dispatchIngressTakeover(context.Background(), msg, key, status, &im.IngressControlTarget{TransferID: original.TransferID})
+				after, err = r.ingressStore.GetRoute(identity)
+				if result.State != im.IngressCompleted || err != nil || after.Phase != "active" || after.Revision == before.Revision {
+					t.Fatalf("diagnostic retry result=%+v route=%+v err=%v", result, after, err)
+				}
 			}
 		})
 	}
@@ -686,6 +698,215 @@ func TestIngressTakeoverStatusPrepareFailedReopensRoute(t *testing.T) {
 				t.Fatalf("prepare_failed status left route blocked: %+v err=%v", route, err)
 			}
 		})
+	}
+}
+
+func TestIngressTakeoverDiagnosticStatusReleasesQueryBarrier(t *testing.T) {
+	for _, phase := range []string{"active", "changing"} {
+		for _, tc := range []struct {
+			name     string
+			state    string
+			previous string
+			omit     bool
+		}{
+			{name: "status_unknown", state: "status_unknown", omit: true},
+			{name: "persisted_status_unknown", state: "status_unknown", previous: "status_unknown", omit: true},
+			{name: "save_failed", state: "save_failed"},
+			{name: "restore_failed", state: "restore_failed"},
+		} {
+			if tc.previous != "" && phase != "changing" {
+				continue
+			}
+			t.Run(phase+"/"+tc.name, func(t *testing.T) {
+				r, msg, key := ingressTakeoverFixture(t)
+				s := startTakeoverIngress(t, r, msg)
+				record := takeoverTestRecord("draining")
+				if tc.previous != "" {
+					record.Status.State = tc.previous
+				}
+				record.Direction, record.Status.TargetKind = "incoming", "gateway"
+				record.Status.Workspace = r.getConfig().Workspaces[0].Path
+				if err := r.mgr.transfers.update(key, &record, ""); err != nil {
+					t.Fatal(err)
+				}
+				if phase == "changing" {
+					if _, err := r.ingressStore.BeginRouteChange(t.Context(), msg.AdmissionTicket().Identity); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.mgr.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+					status := record.Status
+					status.State, status.ErrorCode, status.Message = tc.state, tc.state, tc.state+" failure"
+					if tc.omit {
+						return TransferStatus{
+							TransferID: req.TransferID,
+							SessionID:  req.SessionID,
+							Workspace:  req.Workspace,
+							State:      tc.state,
+							ErrorCode:  status.ErrorCode,
+							Message:    status.Message,
+						}, errors.New(status.Message)
+					}
+					return status, errors.New(status.Message)
+				}
+				id := msg.AdmissionTicket().Identity
+				before, err := r.ingressStore.GetRoute(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dispatchTakeoverInput(t, s, msg, "status-diagnostic-"+phase, "/takeover status", im.IngressCompleted)
+				after, err := r.ingressStore.GetRoute(id)
+				if err != nil || after.Phase != "active" || after.Revision == before.Revision {
+					t.Fatalf("diagnostic status left route barrier: before=%+v after=%+v err=%v", before, after, err)
+				}
+				guard, ok, err := r.mgr.transfers.Get(key)
+				if err != nil || !ok || guard.Status.State != tc.state || guard.Status.TargetKind != record.Status.TargetKind {
+					t.Fatalf("guard after diagnostic status = %+v, ok=%v, err=%v", guard, ok, err)
+				}
+				task := msg
+				task.MessageID, task.Text = "task-after-diagnostic-status", "Continue the work."
+				if accepted := s.Accept(t.Context(), im.IngressEnvelope{Message: task}); accepted.Disposition != im.ReceiveAccepted {
+					t.Fatalf("ordinary input after diagnostic status was not accepted: %+v", accepted)
+				}
+			})
+		}
+	}
+}
+
+// A status query during start observation must not take the observer's route
+// barrier for a pending result, or nobody restores the target after release.
+func TestIngressTakeoverStatusDuringObservationKeepsObserver(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	m := r.mgr
+	id := msg.AdmissionTicket().Identity
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var original TransferStatus
+	var released atomic.Bool
+	var diagnose atomic.Bool
+	var queries atomic.Int32
+	installed := false
+	m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+		switch req.Action {
+		case transferStatePreflight:
+			original = TransferStatus{TransferID: req.TransferID, SessionID: req.SessionID, TargetInstanceID: req.TargetInstanceID, SourceRuntimeID: "source", SourceSessionEpoch: 2, Workspace: req.Workspace, TargetKind: "gateway", State: req.Action}
+			return original, nil
+		case "start":
+			status := original
+			status.State = "draining"
+			return status, nil
+		case "status":
+			queries.Add(1)
+			status := original
+			if released.Load() {
+				status.State, status.CheckpointID = "released", "checkpoint-sample"
+				if !installed {
+					installed = true
+					installIngressPausedTarget(m, key, status)
+				}
+				return status, nil
+			}
+			if diagnose.Load() {
+				status.State, status.ErrorCode = "status_unknown", "status_unknown"
+				return status, errors.New("source status unavailable")
+			}
+			status.State = "draining"
+			return status, nil
+		}
+		return TransferStatus{}, errors.New("unexpected action")
+	}
+	start := im.IMCommand{Type: "takeover", Action: "start", SessionID: "session"}
+	if result := r.dispatchIngressTakeover(ctx, msg, key, start, nil); result.State != im.IngressSubmitted {
+		t.Fatal(result)
+	}
+	waitIngressCondition(t, func() bool { return queries.Load() >= 1 })
+	before, err := r.ingressStore.GetRoute(id)
+	if err != nil || before.Phase != "changing" {
+		t.Fatalf("start did not keep its barrier: %+v err=%v", before, err)
+	}
+	status := im.IMCommand{Type: "takeover", Action: "status"}
+	queriesBeforeManual := queries.Load()
+	diagnose.Store(true)
+	if result := r.dispatchIngressTakeover(ctx, msg, key, status, &im.IngressControlTarget{TransferID: original.TransferID}); result.State != im.IngressCompleted {
+		t.Fatalf("manual status = %+v", result)
+	}
+	waitIngressCondition(t, func() bool { return queries.Load() >= queriesBeforeManual+2 })
+	waitIngressCondition(t, func() bool {
+		current, ok, err := m.transfers.Get(key)
+		return err == nil && ok && current.Status.State == "status_unknown"
+	})
+	diagnose.Store(false)
+	if after, err := r.ingressStore.GetRoute(id); err != nil || after.Revision != before.Revision || after.Phase != "changing" {
+		t.Fatalf("diagnostic status took the observer barrier: before=%+v after=%+v err=%v", before, after, err)
+	}
+	released.Store(true)
+	waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, "State: activated") })
+	waitIngressCondition(t, func() bool {
+		route, _ := r.ingressStore.GetRoute(id)
+		return route.Phase == "active"
+	})
+}
+
+// A diagnostic that Chord marks for manual recovery cannot settle on a later
+// query. The observer stops instead of polling it until the binding changes,
+// and an explicit status query can then release the barrier.
+func TestIngressTakeoverObserverStopsOnManualRecovery(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	m := r.mgr
+	id := msg.AdmissionTicket().Identity
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var original TransferStatus
+	var queries atomic.Int32
+	m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+		switch req.Action {
+		case transferStatePreflight:
+			original = TransferStatus{TransferID: req.TransferID, SessionID: req.SessionID, TargetInstanceID: req.TargetInstanceID, SourceRuntimeID: "source", SourceSessionEpoch: 2, Workspace: req.Workspace, TargetKind: "gateway", State: req.Action}
+			return original, nil
+		case "start":
+			status := original
+			status.State = "draining"
+			return status, nil
+		case "status":
+			queries.Add(1)
+			// Chord reports a released lock without a complete checkpoint
+			// as a successful diagnostic snapshot.
+			status := original
+			status.State, status.ErrorCode, status.RecoverableAction = "status_unknown", "status_unknown", transferActionManualRecovery
+			return status, nil
+		}
+		return TransferStatus{}, errors.New("unexpected action")
+	}
+	start := im.IMCommand{Type: "takeover", Action: "start", SessionID: "session"}
+	if result := r.dispatchIngressTakeover(ctx, msg, key, start, nil); result.State != im.IngressSubmitted {
+		t.Fatal(result)
+	}
+	before, err := r.ingressStore.GetRoute(id)
+	if err != nil || before.Phase != "changing" {
+		t.Fatalf("start did not keep its barrier: %+v err=%v", before, err)
+	}
+	// The observer clears its route owner only when it exits.
+	waitIngressCondition(t, func() bool {
+		return queries.Load() >= 1 && !r.takeoverRouteOwned(key, before.Revision, original.TransferID)
+	})
+	waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, "Transfer outcome could not be confirmed.") })
+	if current, ok, err := m.transfers.Get(key); err != nil || !ok || current.Status.State != "status_unknown" {
+		t.Fatalf("diagnostic guard = %+v ok=%v err=%v", current, ok, err)
+	}
+	stopped := queries.Load()
+	status := im.IMCommand{Type: "takeover", Action: "status"}
+	if result := r.dispatchIngressTakeover(ctx, msg, key, status, &im.IngressControlTarget{TransferID: original.TransferID}); result.State != im.IngressCompleted {
+		t.Fatalf("manual status = %+v", result)
+	}
+	after, err := r.ingressStore.GetRoute(id)
+	if err != nil || after.Phase != "active" || after.Revision == before.Revision {
+		t.Fatalf("status did not release the barrier: before=%+v after=%+v err=%v", before, after, err)
+	}
+	if got := queries.Load(); got != stopped+1 {
+		t.Fatalf("status queries after stop = %d, want only the explicit query", got-stopped)
+	}
+	if !m.transferBlocked(key) {
+		t.Fatal("releasing the barrier removed the transfer guard")
 	}
 }
 

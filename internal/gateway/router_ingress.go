@@ -477,8 +477,10 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 	// A busy process is mid-turn, so replacing its session would discard work
 	// in flight. Refuse before the route-change barrier on the same fast path
 	// the legacy console dispatch takes; replaceOrdinarySession re-checks under
-	// the key lock and reports errProcessBusy for the remaining race.
-	if p != nil && p.Alive() && p.State().Busy {
+	// the key lock and reports errProcessBusy for the remaining race. A
+	// process that a transfer owns is stopped like an exit instead, because an
+	// explicit session change outranks the transfer.
+	if p != nil && p.Alive() && p.State().Busy && !p.transferActive() {
 		return DispatchResult{"rejected", "session_change_busy"}
 	}
 	var recoveryID string
@@ -498,8 +500,14 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 		return DispatchResult{"rejected", "route_change_unavailable"}
 	}
 	// A route left in "changing" refuses every later task with route_changing
-	// and never recovers, so settle it on every exit from here.
+	// and never recovers, so settle it on every exit from here. A captured
+	// transfer's previous barrier owner lost the route to this change, so a
+	// failed replacement opens the route as well: the retained transfer guard
+	// still quarantines ordinary tasks with an explicit reason.
 	settle := r.newTakeoverRouteSettle(key, finish)
+	if recoveryID != "" {
+		settle = newRouteChangeSettle(finish)
+	}
 	defer func() {
 		if settle.call() != nil {
 			log.Warnf("session change left the route changing key=%s cmd=%s", key, cmd.Type)

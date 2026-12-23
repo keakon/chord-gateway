@@ -72,6 +72,9 @@ func TestTakeoverCLIContractAndErrors(t *testing.T) {
 		}, exit: "1", want: "interaction_blocked"},
 		{name: "nonzero without error DTO", exit: "1", want: "CLI failed"},
 		{name: "missing state", change: func(s *TransferStatus) { s.State = "" }, exit: "0", want: "status_unknown"},
+		{name: "diagnostic target mismatch", change: func(s *TransferStatus) {
+			s.State, s.TargetKind, s.TargetInstanceID = "status_unknown", "tui", "other"
+		}, exit: "0", want: "stale_source"},
 		{name: "too many blockers", change: func(s *TransferStatus) { s.Blockers = make([]TransferBlocker, 65) }, exit: "0", want: "blocker limit"},
 	}
 	for _, tt := range tests {
@@ -103,6 +106,29 @@ func TestTakeoverCLIContractAndErrors(t *testing.T) {
 				requireContains(t, string(args), expected)
 			}
 		})
+	}
+}
+
+func TestTakeoverCLIStatusUnknownMayOmitTargetIdentity(t *testing.T) {
+	req := takeoverRequest{Action: "status", SessionID: "session-1", TransferID: "transfer-1", TargetInstanceID: "target-1", Workspace: "/workspace"}
+	status := takeoverTestRecord("status_unknown").Status
+	status.SourceRuntimeID = ""
+	status.SourceSessionEpoch = 0
+	status.TargetKind = ""
+	status.TargetInstanceID = ""
+	status.ErrorCode = "status_unknown"
+	status.Message = "session directory is unavailable"
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, _ := takeoverTestCLI(t, string(data), "1")
+	got, err := runTakeoverCLI(t.Context(), binary, req)
+	if err == nil || !strings.Contains(err.Error(), "status_unknown") || strings.Contains(err.Error(), "stale_source") {
+		t.Fatalf("status=%#v error=%v, want accepted status_unknown diagnostic", got, err)
+	}
+	if got.TransferID != req.TransferID || got.SessionID != req.SessionID || got.Workspace != req.Workspace {
+		t.Fatalf("status=%#v, want transfer identity preserved", got)
 	}
 }
 

@@ -35,16 +35,17 @@ type NotificationRouter struct {
 	questionReceiptMu sync.Mutex // serializes durable Question receipt settlement
 
 	// Per-binding chatID tracking: key -> chatID.
-	lastKeyChatID      map[string]string
-	reminders          map[string]*time.Timer
-	expiredPending     map[string]expiredPendingState
-	shownQuestions     map[string]map[string]bool
-	deliveredPrompts   map[string]deliveredPrompt
-	questionOperations map[string]pendingQuestionOperation
-	cardHandles        map[string]cardHandleEntry
-	transferNotices    map[string]transferNotice
-	queueViews         map[string]queueView
-	outbound           *outboundDispatcher
+	lastKeyChatID       map[string]string
+	reminders           map[string]*time.Timer
+	expiredPending      map[string]expiredPendingState
+	shownQuestions      map[string]map[string]bool
+	deliveredPrompts    map[string]deliveredPrompt
+	questionOperations  map[string]pendingQuestionOperation
+	cardHandles         map[string]cardHandleEntry
+	transferNotices     map[string]transferNotice
+	takeoverRouteOwners map[string]takeoverRouteOwner
+	queueViews          map[string]queueView
+	outbound            *outboundDispatcher
 }
 
 // cardHandleEntry is a recorded interactive card handle together with the time

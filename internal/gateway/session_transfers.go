@@ -16,6 +16,9 @@ import (
 const (
 	transferStatePreflight     = "preflight"
 	transferStatePrepareFailed = "prepare_failed"
+	// transferActionManualRecovery marks a diagnostic no later status query
+	// can resolve; a person has to inspect the session.
+	transferActionManualRecovery = "manual-recovery"
 )
 
 var ErrSessionTransferred = errors.New("session transfer blocks this binding; check /takeover status or explicitly use /new or /resume")
