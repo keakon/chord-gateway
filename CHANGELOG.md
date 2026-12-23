@@ -28,6 +28,7 @@ This project follows a simple human-readable changelog format. Dates use `YYYY-M
 
 ### Fixed
 
+- Log initialization no longer follows a symbolic link at the configured log path before golog rejects it, so a rejected link cannot create or change the permissions of its target.
 - IM chats now show questions that require a user response under Chord's fixed five-minute deadline. Previously the gateway kept waiting for a timer cancellation that Chord no longer sends, so the question stayed hidden until it closed as `no_response`.
 - WeChat API requests no longer follow redirects, including HTTPS-to-HTTPS redirects. Redirect responses are returned to the caller.
 - `/takeover status` for an incoming transfer that is still waiting on its source no longer holds the chat operation gate for the full source query; a route admission barrier refuses new tasks as retryable instead. Other transfer states, and chats with tasks already in flight, keep the query serialized and leave the route unchanged.
