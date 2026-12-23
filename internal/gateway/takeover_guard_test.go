@@ -317,10 +317,8 @@ func TestTakeoverPreservesSaveFailedOutgoingSource(t *testing.T) {
 func TestTakeoverWaitsForSavedSourceToRelease(t *testing.T) {
 	for _, release := range []bool{true, false} {
 		t.Run(map[bool]string{true: "released", false: "still saved"}[release], func(t *testing.T) {
-			previous := takeoverSettleTimeout
-			takeoverSettleTimeout = 200 * time.Millisecond
-			t.Cleanup(func() { takeoverSettleTimeout = previous })
 			e := newTakeoverGuardEnv(t, true)
+			e.m.takeoverSettleWait = 200 * time.Millisecond
 			record := outgoingTakeoverRecord("saved")
 			e.guard(record)
 			e.p.mu.Lock()

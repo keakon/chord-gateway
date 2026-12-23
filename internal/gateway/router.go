@@ -44,8 +44,14 @@ type NotificationRouter struct {
 	cardHandles         map[string]cardHandleEntry
 	transferNotices     map[string]transferNotice
 	takeoverRouteOwners map[string]takeoverRouteOwner
-	queueViews          map[string]queueView
-	outbound            *outboundDispatcher
+	// takeoverFollowers records the transfers an observer currently follows,
+	// keyed by binding and transfer ID.
+	takeoverFollowers map[string]struct{}
+	// followStop ends takeover followers when the router closes.
+	followStop     chan struct{}
+	followStopOnce sync.Once
+	queueViews     map[string]queueView
+	outbound       *outboundDispatcher
 }
 
 // cardHandleEntry is a recorded interactive card handle together with the time
@@ -77,6 +83,7 @@ func NewNotificationRouter(mgr *ChordManager) *NotificationRouter {
 		cardHandles:     make(map[string]cardHandleEntry),
 		transferNotices: make(map[string]transferNotice),
 		outbound:        newOutboundDispatcher(),
+		followStop:      make(chan struct{}),
 	}
 	if mgr != nil {
 		mgr.SetOnEvent(r.HandleChordEvent)
@@ -108,6 +115,11 @@ func (r *NotificationRouter) Close() {
 	if r == nil {
 		return
 	}
+	r.followStopOnce.Do(func() {
+		if r.followStop != nil {
+			close(r.followStop)
+		}
+	})
 	r.outbound.close()
 }
 

@@ -213,6 +213,9 @@ func runGateway(paths *config.Paths, flagConfig *string) func(*cobra.Command, []
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// Keep following unfinished takeovers, including those recorded before
+		// a restart, so their chats do not have to ask for status.
+		go router.runTakeoverResumer(ctx)
 		metricsCtx, cancelMetrics := context.WithCancel(context.Background())
 		metricsDone := make(chan struct{})
 		go func() {

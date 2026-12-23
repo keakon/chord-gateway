@@ -256,6 +256,9 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	status.SourceRuntimeID = ""
 	status.SourceSessionEpoch = 0
 	record := sessionTransfer{Status: status, Direction: "incoming"}
+	// Reserve following before the guard exists, so the resumer never starts
+	// a second observer for this transfer.
+	releaseFollow, _ := r.claimTakeoverFollow(key, record.Status.TransferID)
 	var persistErr error
 	if latest.stored {
 		persistErr = m.transfers.replace(key, record, latest.storedID)
@@ -264,12 +267,13 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	}
 	releaseBinding()
 	if persistErr != nil {
+		releaseFollow()
 		r.sendTextForKey(key, chat, "❌ Could not persist the transfer guard; no transfer was started.")
 		return
 	}
 	r.stopReminder(key)
-	go r.observeTakeover(ws, chat, key, true, cmd.Timeout, operation)
-	r.sendTextForKey(key, chat, "⏳ Transfer recorded: "+record.Status.TransferID+". Use /takeover status to inspect progress.")
+	go r.followTakeover(ws, chat, key, true, cmd.Timeout, operation, releaseFollow, record.Status.TransferID)
+	r.sendTextForKey(key, chat, "⏳ Transfer recorded: "+record.Status.TransferID+". Progress is reported here.")
 }
 
 func formatTransferStatus(status TransferStatus) string {
@@ -285,7 +289,7 @@ func formatTransferStatus(status TransferStatus) string {
 		fmt.Fprintf(&b, "\n%s: %s", truncateLine(status.ErrorCode, 64), truncateLine(status.Message, 160))
 	}
 	if status.WaitExpired {
-		b.WriteString("\nWait budget expired. Source work is not cancelled; use /takeover status.")
+		b.WriteString("\nWait budget expired. Source work continues; the result is reported here.")
 	}
 	if status.State == "released" || status.State == "saved" {
 		b.WriteString("\nSession saved. Resume explicitly if target restoration fails.")
@@ -333,19 +337,78 @@ func formatTransferRecordStatus(record sessionTransfer) string {
 	return text
 }
 
-// A wait budget owns the observer only. Each CLI subprocess is short-lived;
-// ending observation never sends cancel/stop to the source or clears guards.
+// observeTakeover checks the binding's transfer once for a status query, or
+// repeatedly after a start until the wait budget ends. Each CLI subprocess is
+// short-lived; ending observation never sends cancel/stop to the source or
+// clears guards.
 func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key string, start bool, budget *time.Duration, operation *chatOperation) {
+	r.runTakeoverObserver(ws, chat, key, start, false, budget, operation, "")
+}
+
+// followTakeover observes the binding's transfer until it settles. The wait
+// budget only decides when the chat hears that the transfer is still running,
+// and a check that could not be confirmed is retried with backoff.
+func (r *NotificationRouter) followTakeover(ws *config.Workspace, chat, key string, start bool, budget *time.Duration, operation *chatOperation, releaseFollow func(), expectedTransferID string) {
+	if releaseFollow != nil {
+		defer releaseFollow()
+	}
+	r.runTakeoverObserver(ws, chat, key, start, true, budget, operation, expectedTransferID)
+}
+
+func (r *NotificationRouter) runTakeoverObserver(ws *config.Workspace, chat, key string, start, follow bool, budget *time.Duration, operation *chatOperation, expectedTransferID string) {
 	m := r.mgr
 	began := time.Now()
 	last := ""
-	observe := start
+	notified := ""
+	notify := func(text string) {
+		if text != notified {
+			notified = text
+			r.sendTextForKey(key, chat, text)
+		}
+	}
+	observe := start || follow
+	expectedCurrent := func() bool {
+		if expectedTransferID == "" {
+			return true
+		}
+		current, ok, err := m.transfers.Get(key)
+		return err == nil && ok && current.Status.TransferID == expectedTransferID
+	}
+	expired := false
+	first := true
+	// budgetLeft bounds a wait by what remains of the budget, until it expired.
+	budgetLeft := func(wait time.Duration) time.Duration {
+		if !observe || budget == nil || expired {
+			return wait
+		}
+		return min(wait, *budget-time.Since(began))
+	}
+	// expire tells the chat once that the budget ended and reports whether
+	// that ends observation.
+	expire := func(record sessionTransfer) bool {
+		if !observe || budget == nil || expired || time.Since(began) < *budget {
+			return false
+		}
+		expired = true
+		record.Status.WaitExpired = true
+		r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
+		return !follow
+	}
+	restoreFailed := func(prefix string) {
+		text := prefix + "⚠️ Target restore is not confirmed yet. " + takeoverFollowingText
+		if follow {
+			notify(text)
+		} else {
+			r.sendTextForKey(key, chat, text)
+		}
+	}
 	// Each bounded step owns the original gate through CLI completion and
 	// persistence/restoration. Release it before sleeping between observations.
-	step := func(start bool) bool {
+	// It reports whether to keep observing and whether this check failed.
+	step := func(start bool) (bool, bool) {
 		releaseChat, err := operation.acquire()
 		if err != nil {
-			return false
+			return false, false
 		}
 		defer releaseChat()
 
@@ -353,48 +416,61 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 		localPreparation := false
 		if err != nil {
 			r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
-			return false
+			return false, false
+		}
+		if expectedTransferID != "" && (!ok || record.Status.TransferID != expectedTransferID) {
+			return false, false
 		}
 		if !ok || !start && record.activated() {
 			if p := m.GetProcessForKey(key); p != nil {
 				state := p.State()
 				if record.observesLocalSource(state.Transfer, state.BindingInstanceID) {
-					record = sessionTransfer{Status: *state.Transfer, Direction: "outgoing", BindingInstanceID: state.BindingInstanceID}
+					local := sessionTransfer{Status: *state.Transfer, Direction: "outgoing", BindingInstanceID: state.BindingInstanceID}
+					if expectedTransferID != "" && local.Status.TransferID != expectedTransferID {
+						return false, false
+					}
+					record = local
 					ok = true
 					localPreparation = true
 				}
 			}
 			if !ok {
-				r.sendTextForKey(key, chat, "ℹ️ No pending transfer for this binding.")
-				return false
+				// A followed transfer that ended elsewhere needs no reply.
+				if first {
+					r.sendTextForKey(key, chat, "ℹ️ No pending transfer for this binding.")
+				}
+				return false, false
 			}
 		}
 		// A previously started target may become ready after the caller stopped waiting.
 		if record.activated() || record.Direction == "incoming" && record.Status.State == "restoring" {
-			restoreWait := transferReadyTimeout
-			if observe && budget != nil {
-				restoreWait = min(restoreWait, *budget-time.Since(began))
-			}
-			ctx, cancel := context.WithTimeout(operation.context(), restoreWait)
+			ctx, cancel := context.WithTimeout(operation.context(), max(budgetLeft(transferReadyTimeout), 0))
 			var target *ChordProcess
 			target, err = m.restoreTransferredSession(ctx, key, record, nil)
 			cancel()
+			if !expectedCurrent() {
+				return false, false
+			}
 			if err != nil {
-				r.sendTextForKey(key, chat, "⚠️ Target restore remains unconfirmed. Use /takeover status to check it again.")
-				return false
+				restoreFailed("")
+				if expire(record) {
+					return false, false
+				}
+				return follow && !record.activated(), true
 			}
 			record.Status.State = transferStateActivated
 			r.clearTransferCards(key)
 			r.sendTextForKey(key, chat, formatPausedTargetStatus(record.Status, target.State()))
-			return false
+			return false, false
 		}
 		wait := 10 * time.Second
-		if observe && budget != nil && !start {
-			wait = min(wait, *budget-time.Since(began))
+		if !start {
+			wait = budgetLeft(wait)
 			if wait <= 0 {
-				record.Status.WaitExpired = true
-				r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
-				return false
+				if expire(record) {
+					return false, false
+				}
+				wait = 10 * time.Second
 			}
 		}
 		ctx, cancel := context.WithTimeout(operation.context(), wait)
@@ -415,7 +491,10 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 		close(done)
 		cancel()
 		if !operation.validLocked() {
-			return false
+			return false, false
+		}
+		if !expectedCurrent() {
+			return false, false
 		}
 		if status.TransferID != "" {
 			normalized, statusMatches := normalizeTakeoverStatus(record.Status, status)
@@ -424,7 +503,7 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 			}
 			if !statusMatches {
 				r.sendTextForKey(key, chat, "⚠️ stale_source: transfer identity changed. Binding remains blocked.")
-				return false
+				return false, false
 			}
 			status = normalized
 			record.Status = status
@@ -434,7 +513,7 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 				} else {
 					r.sendTextForKey(key, chat, "ℹ️ Source confirmed transfer was not accepted; input routing reopened.")
 				}
-				return false
+				return false, false
 			}
 			if record.Direction == "incoming" && (status.State == transferStatePrepareFailed || start && status.State == transferStatePreflight && cliErr != nil) {
 				if err = m.transfers.update(key, nil, record.Status.TransferID); err != nil {
@@ -442,73 +521,88 @@ func (r *NotificationRouter) observeTakeover(ws *config.Workspace, chat, key str
 				} else {
 					r.sendTextForKey(key, chat, formatTransferStatus(status)+"\nℹ️ Transfer was not accepted; ordinary chat remains available.")
 				}
-				return false
+				return false, false
 			}
 			if err = m.persistObservedTransfer(key, record, localPreparation); err != nil {
 				r.sendTextForKey(key, chat, "⚠️ Transfer binding changed or status could not be persisted. The current binding was preserved.")
-				return false
+				return false, false
 			}
-
 		}
 		if cliErr != nil {
-			if observe && budget != nil && time.Since(began) >= *budget {
-				record.Status.WaitExpired = true
-				r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
-				return false
+			if expire(record) {
+				return false, false
 			}
-			r.sendTextForKey(key, chat, formatTransferRecordStatus(record)+"\n⚠️ Outcome unconfirmed or rejected. Use /takeover status; do not resend start.")
-			return false
+			text := formatTransferRecordStatus(record) + "\n⚠️ Outcome not confirmed yet."
+			if record.Direction == "incoming" {
+				text += " " + takeoverFollowingText
+			}
+			if follow {
+				notify(text)
+				return true, true
+			}
+			r.sendTextForKey(key, chat, text)
+			return false, false
 		}
-		if observe && budget != nil && time.Since(began) >= *budget {
-			record.Status.WaitExpired = true
-			r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
-			return false
+		if expire(record) {
+			return false, false
 		}
 		if record.Direction == "incoming" && status.State == "released" {
-			restoreWait := transferReadyTimeout
-			if observe && budget != nil {
-				restoreWait = min(restoreWait, *budget-time.Since(began))
+			if !expectedCurrent() {
+				return false, false
 			}
-			ctx, cancel := context.WithTimeout(operation.context(), restoreWait)
+			ctx, cancel := context.WithTimeout(operation.context(), max(budgetLeft(transferReadyTimeout), 0))
 			var target *ChordProcess
 			target, err = m.restoreTransferredSession(ctx, key, record, nil)
 			cancel()
+			if !expectedCurrent() {
+				return false, false
+			}
 			if err != nil {
-				r.sendTextForKey(key, chat, formatTransferStatus(status)+"\n⚠️ Target restore unconfirmed. Use /takeover status or explicitly /resume after checking the saved session.")
-				return false
+				restoreFailed(formatTransferStatus(status) + "\n")
+				return follow, true
 			}
 			status.State = transferStateActivated
 			r.clearTransferCards(key)
 			r.sendTextForKey(key, chat, formatPausedTargetStatus(status, target.State()))
-			return false
+			return false, false
 		}
 		text := formatTransferRecordStatus(record)
 		if text != last {
 			r.sendTextForKey(key, chat, text)
 			last = text
 		}
-		if !observe || status.State == "save_failed" || status.State == "restore_failed" || status.State == "released" || status.State == "status_unknown" {
-			return false
+		if follow {
+			// Only manual recovery ends following; Chord says no later query
+			// can resolve it.
+			if !takeoverNeedsFollow(record) {
+				return false, false
+			}
+		} else if !observe || status.State == "save_failed" || status.State == "restore_failed" || status.State == "released" || status.State == "status_unknown" {
+			return false, false
 		}
-		if budget != nil && time.Since(began) >= *budget {
-			record.Status.WaitExpired = true
-			r.sendTextForKey(key, chat, formatTransferRecordStatus(record))
-			return false
+		if expire(record) {
+			return false, false
 		}
-		return true
+		return true, ingressTakeoverDiagnostic(status.State)
 	}
-	for step(start) {
-		delay := time.Second
-		if budget != nil {
-			delay = min(delay, *budget-time.Since(began))
+	delay := r.mgr.takeoverFollowBaseDelay()
+	for {
+		more, failed := step(start)
+		first = false
+		if !more {
+			return
 		}
-		timer := time.NewTimer(max(delay, 0))
+		delay = max(budgetLeft(takeoverFollowDelay(r.mgr.takeoverFollowBaseDelay(), delay, began, failed)), 0)
+		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
 		case <-operation.context().Done():
 			timer.Stop()
 			return
 		case <-m.shutdownSignal():
+			timer.Stop()
+			return
+		case <-r.followStop:
 			timer.Stop()
 			return
 		}

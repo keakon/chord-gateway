@@ -210,7 +210,7 @@ func TestFormatTransferProgressBoundsRepeatingReport(t *testing.T) {
 func TestFormatTransferNoticeKeepsFailureDetail(t *testing.T) {
 	status := TransferStatus{TransferID: "transfer-1", SessionID: "session-1", State: "save_failed", ErrorCode: "persistence_failed", Message: "Could not save session", RecoverableAction: "retry-save", WaitExpired: true}
 	text := formatTransferNotice(status, time.Now())
-	for _, want := range []string{"State: save_failed", "persistence_failed", "Next: retry-save", "Wait budget expired", "/takeover status"} {
+	for _, want := range []string{"State: save_failed", "persistence_failed", "Next: retry-save", "Wait budget expired", "reported here"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing from failure notice %q", want, text)
 		}

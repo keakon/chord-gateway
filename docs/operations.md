@@ -22,7 +22,7 @@ A Chord process that crashes (exits while the gateway did not stop it) is respaw
 
 ## Session transfer recovery
 
-Use `/takeover status` in the affected IM chat, or `/status` while its binding is blocked. After the source releases the session, a status query can retry loading or confirming the target of the existing transfer. From the gateway host, use the same workspace and Chord state directory as the source:
+The gateway follows an unfinished takeover on its own, including after a restart, and retries loading or confirming the target after the source releases the session. `/takeover status` in the affected IM chat, or `/status` while its binding is blocked, shows the current state. From the gateway host, use the same workspace and Chord state directory as the source:
 
 ```sh
 chord takeover status -d /path/to/workspace --session <session-id> --transfer-id <transfer-id> --json
@@ -32,7 +32,7 @@ The IM notification shows only a short blocker preview. The host command returns
 
 If Chord uses a custom state directory, append `--state-dir /path/to/chord-state`; configure the same path as `chord_state_dir` in the gateway. This is separate from the gateway's own state directory.
 
-- A waiting timeout ends observation; the source still holds the session lock and keeps draining. Inspect blockers and let existing work finish. A long-lived job can block indefinitely; stopping it is a separate user action.
+- A waiting timeout only ends the wait for a reply; the gateway keeps following the transfer, and the source still holds the session lock and keeps draining. Inspect blockers and let existing work finish. A long-lived job can block indefinitely; stopping it is a separate user action.
 - A save failure leaves the source frozen with its lock. Correct the reported storage problem, then retry saving with the same transfer ID:
 
   ```sh
@@ -40,7 +40,7 @@ If Chord uses a custom state directory, append `--state-dir /path/to/chord-state
   ```
 
 - If the target cannot load, check the workspace, role configuration, and lock state. If the source released the session and no target is running, `/resume <session-id>` can restore it manually. Manual recovery from a paused checkpoint waits for you to continue or send new input; check the restored queue with `/status` first.
-- If observation was interrupted, query the existing transfer. Do not assume that a missing reply means the source resumed execution or that the target started. An unavailable coordinator does not guarantee that a target process will start unattended.
+- If observation was interrupted, for example because the chat reconnected, the gateway starts following the transfer again within about 30 seconds. Do not assume that a missing reply means the source resumed execution or that the target started. An unavailable coordinator does not guarantee that a target process will start unattended.
 - If the source is unreachable, `/takeover status` shows the last locally recorded state. For `status_unknown`, check the session history and any effects of the last request before resuming or sending it again. Use `/resume <session-id>` to reopen the binding on that session or `/new` to start another. These commands outrank the transfer in every state and stop the gateway's own source or target first, as an exit would. Unconfirmed input unrelated to this transfer still blocks replacement.
 - Restarting or stopping the gateway during draining is an external interruption, not a completed natural transfer. The guard remains in place for recovery.
 

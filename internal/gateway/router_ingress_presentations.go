@@ -164,6 +164,9 @@ func (r *NotificationRouter) enqueueIngressDispatchDiagnostic(msg im.IncomingMes
 	}
 	if result.State == im.IngressUnknown {
 		title, text = "Outcome unconfirmed", "Execution outcome unknown. Check "+r.ingressCommandHint(msg, "/status")+" and the original session before sending another request."
+		if parseIMCommand(msg.Text).Type == "takeover" && r.ingressTakeoverFollowed(msg) {
+			text = "The transfer outcome is not confirmed yet. " + takeoverFollowingText
+		}
 	}
 	if msg.InternalAction != nil {
 		r.enqueueIngressInteractionFeedback(msg, msg.InternalAction.Type, msg.InternalAction.RequestID, title, text, template, result.State == im.IngressRejected, true)

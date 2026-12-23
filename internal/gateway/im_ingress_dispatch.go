@@ -118,6 +118,23 @@ func (s *IngressService) Close() {
 	s.wg.Wait()
 }
 
+// goObserver runs a takeover observer that Close cancels and waits for. It
+// reports false once the service stopped or before it started.
+func (s *IngressService) goObserver(observe func(context.Context)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.stopping {
+		return false
+	}
+	ctx := s.ctx
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		observe(ctx)
+	}()
+	return true
+}
+
 // NormalizationSnapshot reports bounded normalizer queue use for metrics.
 func (s *IngressService) NormalizationSnapshot() (IngressNormalizationSnapshot, bool) {
 	s.mu.Lock()

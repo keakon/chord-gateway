@@ -26,7 +26,12 @@ const (
 
 // takeoverSettleTimeout bounds how long a takeover waits for a source that
 // already saved the session to release it. Chord releases right after saving.
-var takeoverSettleTimeout = 5 * time.Second
+func (m *ChordManager) takeoverSettleTimeout() time.Duration {
+	if m.takeoverSettleWait > 0 {
+		return m.takeoverSettleWait
+	}
+	return 5 * time.Second
+}
 
 // takeoverGuard is the binding's transfer guard as an explicit takeover sees
 // it, including a local source preparation not yet persisted.
@@ -156,7 +161,7 @@ func takeoverPrecheckError(g takeoverGuard, p *ChordProcess) error {
 // release it, so the user does not have to retry a takeover that would
 // succeed a moment later.
 func (m *ChordManager) waitTakeoverGuardSettled(ctx context.Context, key string) {
-	deadline := time.NewTimer(takeoverSettleTimeout)
+	deadline := time.NewTimer(m.takeoverSettleTimeout())
 	defer deadline.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()

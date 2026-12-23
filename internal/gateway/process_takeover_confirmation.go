@@ -84,7 +84,7 @@ func (p *ChordProcess) confirmTransferredBinding(ctx context.Context, status Tra
 	case <-p.mgr.shutdownSignal():
 		return activation, ErrManagerShuttingDown
 	case <-ctx.Done():
-		return activation, fmt.Errorf("target takeover confirmation unknown; check /takeover status: %w", ctx.Err())
+		return activation, fmt.Errorf("target takeover confirmation unknown; the gateway retries: %w", ctx.Err())
 	}
 }
 

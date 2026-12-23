@@ -382,7 +382,7 @@ func (m *ChordManager) restoreTransferredSessionLocked(ctx context.Context, key 
 	case <-m.shutdownSignal():
 		return nil, ErrManagerShuttingDown
 	case <-ctx.Done():
-		return nil, fmt.Errorf("restore readiness unknown; check /takeover status: %w", ctx.Err())
+		return nil, fmt.Errorf("restore readiness unknown; the gateway retries: %w", ctx.Err())
 	}
 	// Readiness and cancellation can become observable together. Cancellation
 	// must not publish a session or clear its durable transfer guard.

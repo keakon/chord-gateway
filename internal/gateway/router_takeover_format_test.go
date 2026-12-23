@@ -14,7 +14,7 @@ func TestTransferStatusPreservesRecoveryGuidance(t *testing.T) {
 		s.Blockers = append(s.Blockers, TransferBlocker{OwnerTaskID: "worker", Type: "tool", Description: strings.Repeat("waiting ", 40)})
 	}
 	text := formatTransferStatus(s)
-	for _, want := range []string{"State: save_failed", "persistence_failed", "Next: retry-save", "Wait budget expired", "/takeover status", "more blockers", "on the host"} {
+	for _, want := range []string{"State: save_failed", "persistence_failed", "Next: retry-save", "Wait budget expired", "reported here", "more blockers", "on the host"} {
 		requireContains(t, text, want)
 	}
 	if utf8.RuneCountInString(text) > maxNotificationRunes {

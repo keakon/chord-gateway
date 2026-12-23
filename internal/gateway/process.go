@@ -160,6 +160,11 @@ type ChordManager struct {
 	inputReceiptProcesses sync.Map // process pointers with durable receipt observers
 	admission             *Admission
 
+	// Takeover timing overrides for tests; zero uses the defaults. They are
+	// set before any takeover runs and never change afterwards.
+	takeoverFollowBase time.Duration
+	takeoverSettleWait time.Duration
+
 	store *ConfigStore
 
 	onImage       func(string, *im.ReceivedImage)

@@ -146,6 +146,20 @@ func (s *sessionTransferStore) Blocked(key string) bool {
 	return err != nil || ok && !record.activated()
 }
 
+// Snapshot copies every guard. It returns nothing while storage is
+// unavailable, because a failed load cannot say which bindings it guards.
+func (s *sessionTransferStore) Snapshot() map[string]sessionTransfer {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return nil
+	}
+	return maps.Clone(s.entries)
+}
+
 func (s *sessionTransferStore) routeMayOpen(key string) bool {
 	if s == nil {
 		return false

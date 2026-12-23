@@ -161,7 +161,7 @@ func TestTakeoverObserverUnknownOutcomeRetainsOriginalTransfer(t *testing.T) {
 	if err != nil || !ok || calls != 1 || got.Status.TransferID != record.Status.TransferID || !m.transferBlocked(key) {
 		t.Fatalf("unknown start lost original guard %#v, %v", got, err)
 	}
-	if !strings.Contains(adapter.lastMessage().text, "do not resend start") {
+	if !strings.Contains(adapter.lastMessage().text, takeoverFollowingText) {
 		t.Fatal("unknown outcome lacked status-only retry guidance")
 	}
 }
@@ -197,7 +197,7 @@ func TestTakeoverObservationBudgetDoesNotPreventStart(t *testing.T) {
 			if err != nil || !ok || calls != 1 || got.Status.State != "draining" || got.Status.StartedAt == "" || got.Status.WaitExpired {
 				t.Fatalf("wait budget changed source %#v %v", got, err)
 			}
-			if !strings.Contains(adapter.lastMessage().text, "Source work is not cancelled") {
+			if !strings.Contains(adapter.lastMessage().text, "Source work continues") {
 				t.Fatal("zero budget lacked independent-observation guidance")
 			}
 		})

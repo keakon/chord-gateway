@@ -189,7 +189,7 @@ func TestPausedInputsVisibleThroughTargetRestoreAndStatusCommand(t *testing.T) {
 	if pendingTarget == nil || !m.transferBlocked(key) || !pendingTarget.transferActive() {
 		t.Fatal("a declined confirmation did not retain the paused target and its input guard")
 	}
-	requireContains(t, adapter.lastMessage().text, "Target restore unconfirmed")
+	requireContains(t, adapter.lastMessage().text, "Target restore is not confirmed yet")
 	if err := os.WriteFile(allowConfirmation, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

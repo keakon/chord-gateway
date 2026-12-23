@@ -625,6 +625,16 @@ func (r *NotificationRouter) ingressCommandHint(msg im.IncomingMessage, command 
 	return r.commandHint(msg.IMType, target, command)
 }
 
+// ingressTakeoverFollowed reports whether an observer follows the transfer
+// that guards the chat of msg.
+func (r *NotificationRouter) ingressTakeoverFollowed(msg im.IncomingMessage) bool {
+	ws, err := r.getConfig().ResolveWorkspace(msg.IMType, msg.ChatID)
+	if err != nil || ws == nil {
+		return false
+	}
+	return r.takeoverFollowed((processKey{workspaceID: ws.ID, imType: msg.IMType, chatID: msg.ChatID}).String())
+}
+
 // ingressTransferGuardText describes the transfer that blocks the chat of msg.
 func (r *NotificationRouter) ingressTransferGuardText(msg im.IncomingMessage) string {
 	hint := func(command string) string { return r.ingressCommandHint(msg, command) }
