@@ -101,7 +101,7 @@ func TestIngressTakeoverSupersedePolicy(t *testing.T) {
 	}{
 		{name: "released outgoing guard", state: "released", direction: "outgoing"},
 		{name: "saved outgoing guard", state: "saved", direction: "outgoing"},
-		{name: "draining outgoing guard", state: "draining", direction: "outgoing", reason: "transfer_busy"},
+		{name: "draining outgoing guard", state: "draining", direction: "outgoing"},
 		{name: "incoming guard", state: "waiting_source", direction: "incoming", reason: "transfer_busy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

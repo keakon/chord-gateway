@@ -509,11 +509,14 @@ func (p *ChordProcess) takeoverReplaceError() error {
 // incoming takeover installs its guard, and retires an exited one so the
 // later restore does not inherit it. The caller holds the lifecycle and
 // binding locks.
-func (m *ChordManager) stopProcessForTakeoverLocked(key string, p *ChordProcess) error {
+func (m *ChordManager) stopProcessForTakeoverLocked(key string, p *ChordProcess, supersedingTransfer bool) error {
 	if p == nil {
 		return nil
 	}
 	if err := p.takeoverReplaceError(); err != nil {
+		if supersedingTransfer && errors.Is(err, ErrSessionTransferred) {
+			return nil
+		}
 		return err
 	}
 	m.removeProcessIfCurrent(key, p)

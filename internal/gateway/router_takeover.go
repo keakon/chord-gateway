@@ -76,14 +76,8 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 		r.sendTextForKey(key, chat, "⚠️ Gateway is shutting down.")
 		return
 	}
-	if m.transferBlocked(key) {
-		release()
-		m.lifecycleGate.RUnlock()
-		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
-		return
-	}
 	if p := m.GetProcessForKey(key); p != nil {
-		if err := p.takeoverReplaceError(); err != nil {
+		if err := p.takeoverReplaceError(); err != nil && !(errors.Is(err, ErrSessionTransferred) && m.transferBlocked(key)) {
 			release()
 			m.lifecycleGate.RUnlock()
 			r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
@@ -151,7 +145,14 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 		r.sendTextForKey(key, chat, "⚠️ Gateway is shutting down.")
 		return
 	}
-	if m.transferBlocked(key) {
+	previous, exists, err := m.transfers.Get(key)
+	if err != nil {
+		releaseBinding()
+		r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
+		return
+	}
+	supersede := exists && previous.Direction == "outgoing"
+	if exists && !supersede {
 		releaseBinding()
 		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
 		return
@@ -161,7 +162,7 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat started another Chord process while the source was checked; no transfer was started. Retry /takeover once it is idle.")
 		return
 	}
-	if err := m.stopProcessForTakeoverLocked(key, existing); err != nil {
+	if err := m.stopProcessForTakeoverLocked(key, existing, supersede); err != nil {
 		releaseBinding()
 		r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
 		return
@@ -170,13 +171,10 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	status.SourceRuntimeID = ""
 	status.SourceSessionEpoch = 0
 	record := sessionTransfer{Status: status, Direction: "incoming"}
-	previous, _, err := m.transfers.Get(key)
-	if err == nil {
-		if previous.activated() {
-			err = m.transfers.replace(key, record, previous.Status.TransferID)
-		} else {
-			err = m.transfers.update(key, &record, "")
-		}
+	if supersede {
+		err = m.transfers.replace(key, record, previous.Status.TransferID)
+	} else {
+		err = m.transfers.update(key, &record, "")
 	}
 	releaseBinding()
 	if err != nil {

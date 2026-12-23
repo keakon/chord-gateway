@@ -151,13 +151,11 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 			return reject("control_target_expired")
 		}
 	}
-	// A finished outgoing transfer already handed this session to another
-	// runtime. Taking it back is exactly what an explicit takeover asks for and
-	// the preflight validates the runtime that owns the session now, so the new
-	// transfer supersedes that guard. Refusing instead leaves the binding stuck:
-	// /new and /resume cannot clear the guard while the new owner still holds the
-	// session lock.
-	supersede := exists && (record.activated() || record.Direction == "outgoing" && (record.Status.State == "released" || record.Status.State == "saved"))
+	// An explicit takeover replaces the binding's previous transfer guard after
+	// preflight validates the new source. The old source finishes its own
+	// transfer independently; its observer can no longer publish into this
+	// binding once the guard identity changes.
+	supersede := exists && record.Direction == "outgoing"
 	localPreparation := false
 	if p != nil && (!exists || cmd.Action == "status" && record.activated()) {
 		state := p.State()
@@ -188,7 +186,7 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		// Like /resume, takeover replaces the chat's idle process. A busy turn,
 		// unconfirmed input or a transfer on that process still refuses it.
 		if p != nil {
-			if err = p.takeoverReplaceError(); err != nil {
+			if err = p.takeoverReplaceError(); err != nil && !(supersede && errors.Is(err, ErrSessionTransferred)) {
 				return reject(sessionChangeRejectReason(err))
 			}
 		}
@@ -262,7 +260,7 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 			}
 			return reject("control_target_expired")
 		}
-		if err = m.stopProcessForTakeoverLocked(key, current); err != nil {
+		if err = m.stopProcessForTakeoverLocked(key, current, supersede); err != nil {
 			release()
 			m.lifecycleGate.RUnlock()
 			if settle.call() != nil {

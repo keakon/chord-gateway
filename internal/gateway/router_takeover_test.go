@@ -258,6 +258,46 @@ func TestTakeoverTargetPreflightRejectsBusyOwnedOrFailedGuardWriter(t *testing.T
 	}
 }
 
+func TestIncomingTakeoverReplacesOutgoingGuardOnly(t *testing.T) {
+	for _, direction := range []string{"outgoing", "incoming"} {
+		t.Run(direction, func(t *testing.T) {
+			cfg := &config.Config{Workspaces: []config.Workspace{{ID: "test", Path: t.TempDir()}}}
+			m := newTestChordManager(cfg)
+			m.transfers = newSessionTransferStore(t.TempDir())
+			key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+			previous := takeoverTestRecord("draining")
+			previous.Direction = direction
+			if err := m.transfers.update(key, &previous, ""); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			m.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+				calls++
+				status := takeoverTestRecord(transferStatePreflight).Status
+				status.TransferID, status.SessionID, status.Workspace = req.TransferID, req.SessionID, cfg.Workspaces[0].Path
+				status.SourceRuntimeID, status.TargetKind, status.TargetInstanceID = "source", "gateway", req.TargetInstanceID
+				return status, nil
+			}
+			router := NewNotificationRouter(m)
+			adapter := &stubIMAdapter{typ: "wechat"}
+			router.SetAdapter(adapter)
+			router.prepareIncomingTakeover(&cfg.Workspaces[0], "chat", key, parseTakeoverCommand("session-1 --timeout 0"), testChatOperation(t, m, key))
+			guard, ok, err := m.transfers.Get(key)
+			if err != nil || !ok {
+				t.Fatalf("guard = %#v, %v", guard, err)
+			}
+			if direction == "outgoing" {
+				if calls != 1 || guard.Direction != "incoming" || guard.Status.TransferID == previous.Status.TransferID {
+					t.Fatalf("outgoing guard was not replaced: calls=%d guard=%#v", calls, guard)
+				}
+			} else if calls != 1 || guard.Status.TransferID != previous.Status.TransferID || !strings.Contains(adapter.lastMessage().text, "already blocks") {
+				t.Fatalf("incoming guard was replaced: calls=%d guard=%#v message=%q", calls, guard, adapter.lastMessage().text)
+			}
+			router.Close()
+		})
+	}
+}
+
 func TestFailedExplicitSessionChangeKeepsTransferGuard(t *testing.T) {
 	for _, command := range []string{"/new", "/resume session-2"} {
 		t.Run(command, func(t *testing.T) {
