@@ -288,6 +288,34 @@ func (p *ChordProcess) guardedInputError() error {
 
 var errUnresolvedInputs = errors.New("input state remains unresolved; inspect the original session on the host before replacing it")
 
+// hasUnconfirmedInputsLocked reports input whose outcome Chord never
+// confirmed: a gateway write without a receipt, or a queue Chord reported as
+// blocked, where its durable state can be uncertain. Inputs Chord accepted are
+// already stored in their session, so an explicit session change may leave
+// them there for a later resume.
+func (p *ChordProcess) hasUnconfirmedInputsLocked() bool {
+	q := p.state.InputQueue
+	return len(p.pendingInputs) != 0 || p.state.UnconfirmedInputs != 0 || q != nil && q.Blocked != ""
+}
+
+func (p *ChordProcess) unconfirmedInputError() error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.hasUnconfirmedInputsLocked() {
+		return errUnresolvedInputs
+	}
+	return nil
+}
+
+// keepsAcceptedInputs reports queued or held inputs that stay in this session
+// when an explicit session change moves the binding elsewhere.
+func (p *ChordProcess) keepsAcceptedInputs() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	q, held := p.state.InputQueue, p.state.PausedInputs
+	return q != nil && len(q.Inputs) != 0 || held != nil && held.PendingInputCount != 0
+}
+
 // The process owns this evidence until it is resolved. Automatic retirement
 // or replacement must not silently discard it.
 func (p *ChordProcess) hasGuardedInputsLocked() bool {

@@ -919,23 +919,31 @@ func (p *ChordProcess) waitAndRecordExit(cmd *exec.Cmd) int {
 	return exitCode
 }
 
+// errHeldSessionSwitch refuses an in-band /new for a held paused session:
+// Chord would resume that session instead of switching. Callers start a new
+// process instead.
+var errHeldSessionSwitch = errors.New("held session needs a new process to switch")
+
 // SendCommand writes a JSON command to the chord process stdin.
 // The command format matches chord headless stdin protocol:
 // {"type":"send","content":"..."}, {"type":"confirm","request_id":"...","action":"allow"}, etc.
 func (p *ChordProcess) SendCommand(cmd map[string]any) error {
-	if cmd["type"] == "send" && cmd["content"] == "/new" {
-		if err := p.refreshPendingInputStatus(context.Background()); err != nil {
-			return err
-		}
-	}
 	data, err := json.Marshal(cmd)
 	if err != nil {
 		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if cmd["type"] == "send" && cmd["content"] == "/new" && p.hasGuardedInputsLocked() {
-		return errUnresolvedInputs
+	if cmd["type"] == "send" && cmd["content"] == "/new" {
+		// Accepted inputs stay in the old session; only an unconfirmed outcome
+		// blocks an explicit switch. A held paused session would resume and
+		// run its held inputs instead of switching, so it needs a new process.
+		if p.hasUnconfirmedInputsLocked() {
+			return errUnresolvedInputs
+		}
+		if p.state.PausedInputs != nil && p.state.PausedInputs.Paused {
+			return errHeldSessionSwitch
+		}
 	}
 
 	if !p.commandAllowedLocked(cmd) {

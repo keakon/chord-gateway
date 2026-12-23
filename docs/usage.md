@@ -35,7 +35,7 @@ Session pins are persisted in `<state_dir>/session-pins.json` unless `session_pi
 
 A pending or outgoing session transfer takes precedence over a pin. Ordinary messages cannot reclaim the session or fall back to a fresh one. An incoming binding opens after Chord confirms activation. A binding that transferred its session out remains blocked until an explicit `/new` or `/resume` succeeds, or until `/takeover <session-id>` supersedes an outgoing transfer that already finished (`released` or `saved`); failed attempts retain the guard. An explicit `/new` or `/resume` outranks a transfer in any state; see [session takeover](#session-takeover).
 
-Before `/new` or `/resume` replaces an idle restored session, the gateway refreshes any previously nonempty input summary. Failed refreshes and unresolved input outcomes preserve the original session and pin. `/takeover` cannot bypass this protection when the old process has disconnected.
+Inputs that Chord already accepted, queued or held after a restore, stay stored in their session. An explicit `/new` or `/resume` leaves them there and the reply names the previous session to resume when you want them back; nothing runs them until you return and send a message. Chord may show restored `next_request` inputs as queue entries or as messages in history. Only input whose outcome Chord never confirmed, or a queue Chord reports as blocked, preserves the original session and pin. `/takeover` cannot bypass that protection when the old process has disconnected. Automatic restarts and directory switches still keep every restored input in place.
 
 `/new` and `/resume` are refused while the process is busy; send `/cancel` and wait for the turn to settle first.
 

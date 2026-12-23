@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,13 @@ import (
 
 func TestIncomingTakeoverPreservesDisconnectedInputEvidence(t *testing.T) {
 	for _, phase := range []string{"admission", "preflight", "restore", "explicit replacement"} {
-		for _, kind := range []string{"unknown", "receipt", "queue", "storage", "paused"} {
+		kinds := []string{"unknown", "receipt", "queue", "storage", "paused"}
+		if phase == "explicit replacement" {
+			// Inputs Chord accepted stay in the old session on an explicit
+			// change; only unconfirmed outcomes keep the original process.
+			kinds = []string{"unknown", "receipt", "storage"}
+		}
+		for _, kind := range kinds {
 			t.Run(phase+"/"+kind, func(t *testing.T) {
 				r, code := pairedTestRouter(t)
 				_, key := bindTestOwner(t, r, code, t.TempDir())
@@ -119,38 +126,42 @@ func pendingRefreshProcess(t *testing.T, inputs *PausedInputs, stale bool) (*Cho
 	return p, commands
 }
 
-func TestNewRefreshesAllOwnerInputsWithoutDroppingOtherEvidence(t *testing.T) {
-	for _, kind := range []string{"empty", "worker", "missing", "stale", "unknown"} {
-		t.Run(kind, func(t *testing.T) {
-			inputs := &PausedInputs{}
-			if kind == "worker" {
-				inputs = testPausedInputs()
-			}
-			if kind == "missing" {
-				inputs = nil
-			}
-			p, commands := pendingRefreshProcess(t, inputs, kind == "stale")
-			if kind == "unknown" {
-				p.state.UnconfirmedInputs = 1
-			}
+// An explicit in-band /new leaves inputs Chord accepted in the old session.
+// Only unconfirmed outcomes refuse it, and a held paused session needs a new
+// process because Chord would resume it instead of switching.
+func TestInBandNewKeepsAcceptedInputsInOldSession(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state ControlState
+		want  error
+	}{
+		{name: "empty"},
+		{name: "queued", state: ControlState{InputQueue: &InputQueue{Inputs: []InputQueueItem{{InputID: "queued"}}}}},
+		{name: "held count", state: ControlState{PausedInputs: &PausedInputs{PendingInputCount: 2}}},
+		{name: "held paused", state: ControlState{PausedInputs: testPausedInputs()}, want: errHeldSessionSwitch},
+		{name: "unconfirmed", state: ControlState{UnconfirmedInputs: 1}, want: errUnresolvedInputs},
+		{name: "blocked queue", state: ControlState{InputQueue: &InputQueue{Blocked: "storage outcome unknown"}}, want: errUnresolvedInputs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := &captureWriteCloser{}
+			p := &ChordProcess{stdin: writer, state: tc.state}
 			err := p.SendCommand(map[string]any{"type": "send", "content": "/new"})
-			if got := <-commands; got != "status" {
-				t.Fatalf("first command: %s", got)
+			if tc.want == nil {
+				if err != nil || !strings.Contains(writer.String(), `"/new"`) {
+					t.Fatalf("in-band /new = %v, wrote %q", err, writer.String())
+				}
+				return
 			}
-			if kind == "empty" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := <-commands; got != "send" {
-					t.Fatalf("next command: %s", got)
-				}
-			} else if !errors.Is(err, errUnresolvedInputs) {
-				t.Fatalf("guard: %v", err)
+			if !errors.Is(err, tc.want) || writer.String() != "" {
+				t.Fatalf("in-band /new = %v, wrote %q; want %v", err, writer.String(), tc.want)
 			}
 		})
 	}
 }
 
+// Automatic replacement keeps every restored input in place and refreshes a
+// stale summary first. An explicit change leaves accepted inputs in the old
+// session without needing that refresh.
 func TestSessionReplacementRefreshesBeforeChangingPin(t *testing.T) {
 	for _, remaining := range []bool{false, true} {
 		t.Run(map[bool]string{false: "empty", true: "worker"}[remaining], func(t *testing.T) {
@@ -168,7 +179,7 @@ func TestSessionReplacementRefreshesBeforeChangingPin(t *testing.T) {
 			if err := m.pins.Set(key, "session"); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err := m.replaceOrdinarySession(key, "replacement")
+			_, _, err := m.replaceOrdinarySession(key, "replacement", false)
 			if got := <-commands; got != "status" {
 				t.Fatalf("first command: %s", got)
 			}
@@ -176,8 +187,45 @@ func TestSessionReplacementRefreshesBeforeChangingPin(t *testing.T) {
 				if !errors.Is(err, errUnresolvedInputs) || m.pins.Get(key) != "session" || m.GetProcessForKey(key) != p {
 					t.Fatal("pending worker input was discarded")
 				}
-			} else if err == nil || errors.Is(err, errUnresolvedInputs) || m.pins.Get(key) != "replacement" {
-				t.Fatalf("empty summary did not reach attempted replacement: %v", err)
+			} else if err == nil || errors.Is(err, errUnresolvedInputs) || m.pins.Get(key) != "session" {
+				t.Fatalf("empty summary did not reach spawn and restore the prior pin: %v", err)
+			}
+		})
+	}
+}
+
+func TestExplicitSessionReplacementLeavesAcceptedInputsInOldSession(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state ControlState
+		want  error
+	}{
+		{name: "held", state: ControlState{SessionID: "session", PausedInputs: testPausedInputs()}},
+		{name: "queued", state: ControlState{SessionID: "session", InputQueue: &InputQueue{Inputs: []InputQueueItem{{InputID: "queued"}}}}},
+		{name: "unconfirmed", state: ControlState{SessionID: "session", UnconfirmedInputs: 1}, want: errUnresolvedInputs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := newTestChordManager(&config.Config{ChordPath: filepath.Join(dir, "missing-binary"), Workspaces: []config.Workspace{{ID: "test", Path: dir}}})
+			m.pins = newSessionPinStore(t.TempDir())
+			key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+			writer := &captureWriteCloser{}
+			p := &ChordProcess{key: key, stdin: writer, state: tc.state}
+			m.procs[key] = p
+			if err := m.pins.Set(key, "session"); err != nil {
+				t.Fatal(err)
+			}
+			_, previous, err := m.replaceOrdinarySession(key, "replacement", true)
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) || m.pins.Get(key) != "session" || m.GetProcessForKey(key) != p {
+					t.Fatalf("unconfirmed input did not block: %v", err)
+				}
+				return
+			}
+			// The missing binary fails the spawn; reaching it proves the change
+			// was not refused or refreshed, and rollback preserves the old pin.
+			if err == nil || errors.Is(err, errUnresolvedInputs) || previous != "session" || m.pins.Get(key) != "session" || writer.String() != "" {
+				t.Fatalf("explicit change was refused or refreshed: err=%v previous=%q pin=%q wrote=%q", err, previous, m.pins.Get(key), writer.String())
 			}
 		})
 	}
@@ -207,8 +255,8 @@ func TestIdleRetirementRefreshesRestoredInputSummary(t *testing.T) {
 
 func TestInputRefreshFailureKeepsOriginalSession(t *testing.T) {
 	p := &ChordProcess{state: ControlState{SessionID: "session", PausedInputs: testPausedInputs()}}
-	if err := p.SendCommand(map[string]any{"type": "send", "content": "/new"}); !errors.Is(err, errInputStatusUnknown) {
-		t.Fatalf("closed transport: %v", err)
+	if err := p.SendCommand(map[string]any{"type": "send", "content": "/new"}); !errors.Is(err, errHeldSessionSwitch) {
+		t.Fatalf("held session: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -170,7 +170,7 @@ On WeChat and Feishu, if a pinned session is missing, busy or cannot be restored
 
 - `session_change_busy` — a turn is still running.
 - `session_transferred` — a transfer guard is active.
-- `undelivered_inputs` — restored or queued inputs are unresolved.
+- `undelivered_inputs` — an input outcome is unconfirmed, or Chord reports its input queue as blocked. Inputs Chord already accepted do not block the change; they stay in the previous session.
 - `session_not_found` — Chord found no session with that ID in this workspace, or it has no messages.
 - `session_in_use` — another Chord process has the session open; close it there or wait for a takeover source to release it.
 - `session_resume_failed` — Chord rejected the saved environment, such as a missing working directory, attachment or role.

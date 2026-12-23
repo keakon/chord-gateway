@@ -530,7 +530,8 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 		r.enqueueIngressReply(msg, "Session loaded; binding reopened.")
 		return DispatchResult{"completed", ""}
 	}
-	p, previous, err := r.mgr.replaceOrdinarySession(key, cmd.SessionID)
+	kept := p != nil && p.keepsAcceptedInputs()
+	p, previous, err := r.mgr.replaceOrdinarySession(key, cmd.SessionID, true)
 	if err != nil || p == nil {
 		if settle.call() != nil {
 			return DispatchResult{"unknown", "route_change_incomplete"}
@@ -566,7 +567,11 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 	if cmd.Type == "new" {
 		verb = "Session created"
 	}
-	r.enqueueIngressReply(msg, fmt.Sprintf("%s: %s", verb, identity.SessionID))
+	text := fmt.Sprintf("%s: %s", verb, identity.SessionID)
+	if kept && previous != "" && previous != identity.SessionID {
+		text += "\n" + keptInputsNotice(previous, r.ingressCommandHint(msg, "/resume "+previous))
+	}
+	r.enqueueIngressReply(msg, text)
 	return DispatchResult{"completed", ""}
 }
 

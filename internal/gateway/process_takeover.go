@@ -543,9 +543,9 @@ func (m *ChordManager) replaceBlockedBinding(ctx context.Context, key, session s
 		owned := p.ownsTransferLocked(record)
 		p.mu.RUnlock()
 		// A persisted incoming guard cannot authorize discarding an unrelated
-		// disconnected session's unresolved input evidence.
+		// disconnected session's unconfirmed input evidence.
 		if record.Direction == "incoming" && !owned {
-			if err := p.guardedInputError(); err != nil {
+			if err := p.unconfirmedInputError(); err != nil {
 				return err
 			}
 		}
@@ -634,9 +634,11 @@ var errProcessBusy = errors.New("process is busy")
 // Replace ordinary sessions under the same lifecycle boundary as preparation.
 // An implicit reconnect cannot stop a source that has begun transferring.
 // It also returns the pin it replaced, so a session change that fails to
-// start can hand the binding back to its previous session.
-func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProcess, string, error) {
-	if p := m.GetProcessForKey(key); p != nil {
+// start can hand the binding back to its previous session. An explicit change
+// leaves inputs Chord accepted in the old session and refuses only input whose
+// outcome is unconfirmed; an automatic one keeps every input in place.
+func (m *ChordManager) replaceOrdinarySession(key, session string, explicit bool) (*ChordProcess, string, error) {
+	if p := m.GetProcessForKey(key); p != nil && !explicit {
 		if err := p.refreshPendingInputStatus(context.Background()); err != nil {
 			return nil, "", err
 		}
@@ -656,6 +658,9 @@ func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProces
 		blocked := p.inputBlockedLocked()
 		busy := p.state.Busy
 		guarded := p.hasGuardedInputsLocked()
+		if explicit {
+			guarded = p.hasUnconfirmedInputsLocked()
+		}
 		p.mu.RUnlock()
 		if blocked {
 			return nil, "", ErrSessionTransferred

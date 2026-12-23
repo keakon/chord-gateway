@@ -170,7 +170,7 @@ chord_path: ~/go/bin/chord
 
 - `session_change_busy` —— 仍有任务在运行。
 - `session_transferred` —— 转移保护生效中。
-- `undelivered_inputs` —— 已恢复或排队输入尚未解决。
+- `undelivered_inputs` —— 有输入结果未确认，或 Chord 报告输入队列阻塞。Chord 已接纳的输入不会阻止切换，它们留在原会话。
 - `session_not_found` —— Chord 在当前工作区找不到该会话 ID，或会话没有消息。
 - `session_in_use` —— 其他 Chord 进程已打开该会话；在那里关闭，或等待接管源端释放。
 - `session_resume_failed` —— Chord 拒绝了保存的环境，例如工作目录、附件或角色缺失。

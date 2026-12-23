@@ -418,7 +418,7 @@ func (r *NotificationRouter) retrySendInFreshSession(ws *config.Workspace, chatI
 	if r.mgr == nil || r.mgr.transferBlocked(procKey) {
 		return false
 	}
-	proc, _, err := r.mgr.replaceOrdinarySession(procKey, "")
+	proc, _, err := r.mgr.replaceOrdinarySession(procKey, "", false)
 	if err != nil {
 		log.Errorf("failed to start fresh chord session for retry workspace=%v error=%v", ws.ID, err)
 		return false

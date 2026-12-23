@@ -494,3 +494,38 @@ func TestIngressSessionChangeStartFailureRestoresPreviousSession(t *testing.T) {
 		})
 	}
 }
+
+// Held inputs from a paused restore stay in their session. An explicit /new
+// moves the binding on and tells the user how to return to them.
+func TestIngressNewLeavesHeldInputsInPreviousSession(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	s := startTakeoverIngress(t, r, msg)
+	t.Cleanup(func() { r.mgr.StopAll(time.Second) })
+	cfg := *r.mgr.Config()
+	cfg.ChordPath = makeFakeChordBinary(t, "ready:session-1")
+	r.mgr.store.snapshot.Store(&cfg)
+	if err := r.mgr.pins.Set(pinKeyForBinding(key), "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	old, err := r.mgr.GetOrSpawnForKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIngressCondition(t, func() bool { return old.InputReceiptIdentity().SessionID == "session-1" })
+	old.mu.Lock()
+	old.state.PausedInputs = testPausedInputs()
+	old.mu.Unlock()
+
+	fresh := filepath.Join(t.TempDir(), "fresh-chord.sh")
+	script := "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\",\"payload\":{\"session_id\":\"fresh\",\"runtime_id\":\"runtime-fresh\",\"session_epoch\":1}}'\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(fresh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ChordPath = fresh
+	r.mgr.store.snapshot.Store(&cfg)
+	dispatchTakeoverInput(t, s, msg, "new-over-held", "/new", im.IngressCompleted)
+	if r.mgr.pins.Get(pinKeyForBinding(key)) != "fresh" || old.Alive() {
+		t.Fatalf("held inputs blocked /new: pin=%q", r.mgr.pins.Get(pinKeyForBinding(key)))
+	}
+	waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, "Queued inputs stay in the previous session session-1") })
+}

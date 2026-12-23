@@ -224,7 +224,7 @@ func TestDeadProcessCannotDiscardUnknownInputs(t *testing.T) {
 	if _, err := m.getOrSpawnForKeyChatLocked(key); !errors.Is(err, errUnresolvedInputs) {
 		t.Fatalf("reconnect: %v", err)
 	}
-	if _, _, err := m.replaceOrdinarySession(key, "other"); !errors.Is(err, errUnresolvedInputs) {
+	if _, _, err := m.replaceOrdinarySession(key, "other", true); !errors.Is(err, errUnresolvedInputs) {
 		t.Fatalf("replace: %v", err)
 	}
 	if m.GetProcessForKey(key) != p {

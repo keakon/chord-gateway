@@ -276,7 +276,7 @@ func TestReplaceOrdinarySessionRestoresPinAfterSynchronousSpawnFailure(t *testin
 					t.Fatal(err)
 				}
 			}
-			p, previous, err := m.replaceOrdinarySession(key, tc.session)
+			p, previous, err := m.replaceOrdinarySession(key, tc.session, true)
 			if err == nil || p != nil || !strings.Contains(err.Error(), "missing-binary") {
 				t.Fatalf("spawn failure = (%v, %q, %v), want missing binary", p, previous, err)
 			}
@@ -306,7 +306,7 @@ func TestReplaceOrdinarySessionReportsPinRollbackWriteFailure(t *testing.T) {
 		}
 		return original(path, data, perm)
 	}
-	p, previous, err := m.replaceOrdinarySession(key, "session-2")
+	p, previous, err := m.replaceOrdinarySession(key, "session-2", true)
 	if p != nil || previous != "session-1" || err == nil || !strings.Contains(err.Error(), "missing-binary") || !errors.Is(err, rollbackErr) {
 		t.Fatalf("rollback failure = (%v, %q, %v), want spawn and rollback errors", p, previous, err)
 	}

@@ -347,13 +347,18 @@ func (r *NotificationRouter) handleNew(ws *config.Workspace, chatID, imType stri
 	key := (processKey{workspaceID: ws.ID, imType: imType, chatID: chatID}).String()
 	proc := r.mgr.GetProcessForKey(key)
 	if proc != nil && (proc.Alive() || proc.cmd == nil && proc.stdin != nil) {
+		kept, previous := proc.keepsAcceptedInputs(), proc.State().SessionID
 		if err := proc.SendCommand(map[string]any{"type": "send", "content": "/new"}); err == nil {
-			r.sendTextForIM(imType, chatID, "🆕 /new sent to chord process.")
+			text := "🆕 /new sent to chord process."
+			if kept && previous != "" {
+				text += "\n" + keptInputsNotice(previous, "/resume "+previous)
+			}
+			r.sendTextForIM(imType, chatID, text)
 			return
 		} else if errors.Is(err, errInputStatusUnknown) || errors.Is(err, errUnresolvedInputs) {
 			r.sendTextForKey(key, chatID, err.Error())
 			return
-		} else {
+		} else if !errors.Is(err, errHeldSessionSwitch) {
 			log.Warnf("failed to send /new to chord process key=%v error=%v", key, err)
 		}
 	}
@@ -378,7 +383,11 @@ func (r *NotificationRouter) respawnSession(ws *config.Workspace, chatID, imType
 		r.sendTextForIM(imType, chatID, "⚠️ The process is busy. Send /cancel before changing the session.")
 		return
 	}
-	proc, previous, err := r.mgr.replaceOrdinarySession(key, sessionID)
+	var kept bool
+	if current := r.mgr.GetProcessForKey(key); current != nil {
+		kept = current.keepsAcceptedInputs()
+	}
+	proc, previous, err := r.mgr.replaceOrdinarySession(key, sessionID, true)
 	if errors.Is(err, errUnresolvedInputs) || errors.Is(err, errInputStatusUnknown) {
 		r.sendTextForKey(key, chatID, err.Error())
 		return
@@ -410,10 +419,23 @@ func (r *NotificationRouter) respawnSession(ws *config.Workspace, chatID, imType
 			r.sendTextForIM(imType, chatID, "❌ "+sessionChangeFailureText(reason, sessionID))
 			return
 		}
-		r.sendTextForIM(imType, chatID, fmt.Sprintf("🔄 Resuming session %s", sessionID))
+		text := fmt.Sprintf("🔄 Resuming session %s", sessionID)
+		if kept && previous != "" && previous != sessionID {
+			text += "\n" + keptInputsNotice(previous, "/resume "+previous)
+		}
+		r.sendTextForIM(imType, chatID, text)
 	} else {
-		r.sendTextForIM(imType, chatID, "🆕 New session started.")
+		text := "🆕 New session started."
+		if kept && previous != "" {
+			text += "\n" + keptInputsNotice(previous, "/resume "+previous)
+		}
+		r.sendTextForIM(imType, chatID, text)
 	}
+}
+
+// keptInputsNotice tells the user where inputs Chord already accepted went.
+func keptInputsNotice(session, resume string) string {
+	return "Queued inputs stay in the previous session " + session + "; use " + resume + " to return to them."
 }
 
 // sessionChangeFailureText explains a session change that Chord refused to
