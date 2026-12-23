@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -78,26 +79,34 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 	if m.transferBlocked(key) {
 		release()
 		m.lifecycleGate.RUnlock()
-		r.sendTextForKey(key, chat, "⚠️ transfer_busy. Use /takeover status for the existing transfer.")
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
 		return
 	}
 	if p := m.GetProcessForKey(key); p != nil {
-		if err := p.guardedInputError(); err != nil {
+		if err := p.takeoverReplaceError(); err != nil {
 			release()
 			m.lifecycleGate.RUnlock()
-			r.sendTextForKey(key, chat, err.Error())
+			r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
 			return
 		}
-	}
-	if p := m.GetProcessForKey(key); p != nil && (p.Alive() || p.cmd == nil && p.stdin != nil) {
-		release()
-		m.lifecycleGate.RUnlock()
-		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat already owns a Chord process. Handle that binding explicitly first.")
-		return
 	}
 	release()
 	m.lifecycleGate.RUnlock()
 	go r.prepareIncomingTakeover(ws, chat, key, cmd, operation)
+}
+
+func plainCommandHint(command string) string { return command }
+
+// takeoverReplaceErrorText explains why takeover cannot replace the chat's
+// current process.
+func takeoverReplaceErrorText(err error) string {
+	switch {
+	case errors.Is(err, errProcessBusy):
+		return "⚠️ The process is busy. Send /cancel before changing the session."
+	case errors.Is(err, ErrSessionTransferred):
+		return "⚠️ " + ErrSessionTransferred.Error()
+	}
+	return err.Error()
 }
 
 // Workspace identity comes from Chord. Resolve it without holding lifecycle
@@ -105,6 +114,9 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 // the source with a mutating start request.
 func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat, key string, cmd im.IMCommand, operation *chatOperation) {
 	m := r.mgr
+	// Only the process that existed before preflight may be replaced. One
+	// started while the source was checked belongs to newer input.
+	existing := m.GetProcessForKey(key)
 	req := takeoverRequest{Action: transferStatePreflight, TransferID: "transfer-" + rand.Text(), SessionID: cmd.SessionID, TargetInstanceID: "binding-" + rand.Text(), Workspace: ws.Path, WorkDir: ws.Path, StateDir: config.Expand(m.Config().ChordStateDir)}
 	ctx, cancel := context.WithTimeout(operation.context(), 10*time.Second)
 	done := make(chan struct{})
@@ -124,7 +136,7 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	}
 	defer releaseChat()
 	if err != nil {
-		r.sendTextForKey(key, chat, "⚠️ Source preflight was not accepted; no transfer was started. "+status.ErrorCode)
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText(takeoverPreflightReason(status), cmd.SessionID, plainCommandHint))
 		return
 	}
 	if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
@@ -141,19 +153,17 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	}
 	if m.transferBlocked(key) {
 		releaseBinding()
-		r.sendTextForKey(key, chat, "⚠️ transfer_busy. Use /takeover status for the existing transfer.")
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
 		return
 	}
-	if p := m.GetProcessForKey(key); p != nil {
-		if err := p.guardedInputError(); err != nil {
-			releaseBinding()
-			r.sendTextForKey(key, chat, err.Error())
-			return
-		}
-	}
-	if p := m.GetProcessForKey(key); p != nil && (p.Alive() || p.cmd == nil && p.stdin != nil) {
+	if current := m.GetProcessForKey(key); current != existing {
 		releaseBinding()
-		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat already owns a Chord process. Handle that binding explicitly first.")
+		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat started another Chord process while the source was checked; no transfer was started. Retry /takeover once it is idle.")
+		return
+	}
+	if err := m.stopProcessForTakeoverLocked(key, existing); err != nil {
+		releaseBinding()
+		r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
 		return
 	}
 	status.State = "waiting_source"

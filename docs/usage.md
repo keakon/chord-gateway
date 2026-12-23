@@ -91,14 +91,14 @@ Notes:
 
 Takeover moves a running session between TUI and gateway-managed headless on the same macOS or Linux host, under the same OS user and canonical workspace. It requires Chord and the gateway to support the [takeover confirmation protocol](./compatibility.md#session-takeover-capability). Ordinary headless, ACP, another workspace, and Windows are outside this feature's scope. For an offline session, use `/resume <id>`.
 
-To move a TUI session into an IM chat whose current binding has no live Chord process:
+To move a running TUI session into an IM chat:
 
 ```text
 /takeover <session-id> --timeout 30s
 /takeover status
 ```
 
-If the chat already owns a process, explicitly handle that binding first. To move the gateway session to a new TUI, run Chord from the same workspace on the gateway host:
+The gateway first checks the source. If Chord reports that the session does not exist in this workspace, that no running process holds it, that it runs in another workspace, or that it is not a TUI session, the reply says so and nothing changes; use `/resume <id>` for a session that is not running. After the check succeeds, takeover replaces the chat's current idle process like `/resume` does; inputs Chord already accepted stay in that session. A busy process must finish or be cancelled with `/cancel` first, and input with an unconfirmed outcome still blocks the takeover. To move the gateway session to a new TUI, run Chord from the same workspace on the gateway host:
 
 ```sh
 chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s

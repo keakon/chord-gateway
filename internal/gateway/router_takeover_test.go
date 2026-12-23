@@ -214,9 +214,9 @@ func TestStaleCardCannotReachReplacementBinding(t *testing.T) {
 	}
 }
 
-func TestTakeoverTargetPreflightRejectsActiveOwnedOrFailedGuardWriter(t *testing.T) {
+func TestTakeoverTargetPreflightRejectsBusyOwnedOrFailedGuardWriter(t *testing.T) {
 	for _, active := range []bool{false, true} {
-		t.Run(map[bool]string{false: "guard writer failure", true: "active owned target"}[active], func(t *testing.T) {
+		t.Run(map[bool]string{false: "guard writer failure", true: "busy owned target"}[active], func(t *testing.T) {
 			cfg := &config.Config{Workspaces: []config.Workspace{{ID: "test", Path: t.TempDir()}}}
 			m := newTestChordManager(cfg)
 			m.transfers = newSessionTransferStore(t.TempDir())
@@ -233,7 +233,7 @@ func TestTakeoverTargetPreflightRejectsActiveOwnedOrFailedGuardWriter(t *testing
 				return status, nil
 			}
 			if active {
-				m.procs[key] = &ChordProcess{stdin: &captureWriteCloser{}}
+				m.procs[key] = &ChordProcess{stdin: &captureWriteCloser{}, state: ControlState{Busy: true}}
 			} else {
 				m.transfers.writer = func(string, []byte) error { return errors.New("disk unavailable") }
 			}
@@ -244,9 +244,9 @@ func TestTakeoverTargetPreflightRejectsActiveOwnedOrFailedGuardWriter(t *testing
 			if active {
 				router.handleTakeover(&cfg.Workspaces[0], "chat", key, cmd)
 				if calls != 0 {
-					t.Fatal("active binding contacted source")
+					t.Fatal("busy binding contacted source")
 				}
-				requireContains(t, adapter.lastMessage().text, "target_not_ready")
+				requireContains(t, adapter.lastMessage().text, "/cancel")
 			} else {
 				router.prepareIncomingTakeover(&cfg.Workspaces[0], "chat", key, cmd, testChatOperation(t, router.mgr, key))
 				if calls != 1 || m.transferBlocked(key) {

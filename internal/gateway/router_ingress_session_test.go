@@ -516,16 +516,24 @@ func TestIngressNewLeavesHeldInputsInPreviousSession(t *testing.T) {
 	old.state.PausedInputs = testPausedInputs()
 	old.mu.Unlock()
 
-	fresh := filepath.Join(t.TempDir(), "fresh-chord.sh")
-	script := "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\",\"payload\":{\"session_id\":\"fresh\",\"runtime_id\":\"runtime-fresh\",\"session_epoch\":1}}'\nwhile IFS= read -r line; do :; done\n"
-	if err := os.WriteFile(fresh, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfg.ChordPath = fresh
+	cfg.ChordPath = makeReadyChordBinary(t, "fresh")
 	r.mgr.store.snapshot.Store(&cfg)
 	dispatchTakeoverInput(t, s, msg, "new-over-held", "/new", im.IngressCompleted)
 	if r.mgr.pins.Get(pinKeyForBinding(key)) != "fresh" || old.Alive() {
 		t.Fatalf("held inputs blocked /new: pin=%q", r.mgr.pins.Get(pinKeyForBinding(key)))
 	}
 	waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, "Queued inputs stay in the previous session session-1") })
+}
+
+// makeReadyChordBinary reports a full runtime identity, as Chord does, so the
+// session counts as ready for ingress controls.
+func makeReadyChordBinary(t *testing.T, session string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ready-chord.sh")
+	ready := fmt.Sprintf(`{"type":"ready","payload":{"session_id":%q,"runtime_id":"runtime-%s","session_epoch":1}}`, session, session)
+	script := "#!/bin/sh\nprintf '%s\\n' " + shellQuote(ready) + "\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

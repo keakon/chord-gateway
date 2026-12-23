@@ -152,6 +152,11 @@ func (r *NotificationRouter) enqueueIngressDispatchDiagnostic(msg im.IncomingMes
 		}
 		text = sessionChangeFailureText(result.Reason, session)
 	}
+	if cmd := parseIMCommand(msg.Text); cmd.Type == "takeover" {
+		if takeoverText := takeoverRejectText(result.Reason, cmd.SessionID, func(command string) string { return r.ingressCommandHint(msg, command) }); takeoverText != "" {
+			text = takeoverText
+		}
+	}
 	if result.Reason == "undelivered_inputs" {
 		text = "Request was not applied: undelivered inputs. Check " + r.ingressCommandHint(msg, "/status") + " and resolve pending input before changing the session; do not resend blindly."
 	}

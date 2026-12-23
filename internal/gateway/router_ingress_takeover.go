@@ -182,18 +182,18 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		if cmd.Action != "start" || cmd.SessionID == "" {
 			return reject("invalid_takeover")
 		}
-		if exists && !supersede || p != nil && ingressTakeoverProcessActive(p) {
-			return reject("target_not_ready")
+		if exists && !supersede {
+			return reject("transfer_busy")
+		}
+		// Like /resume, takeover replaces the chat's idle process. A busy turn,
+		// unconfirmed input or a transfer on that process still refuses it.
+		if p != nil {
+			if err = p.takeoverReplaceError(); err != nil {
+				return reject(sessionChangeRejectReason(err))
+			}
 		}
 		if target != nil && (exists && target.TransferID != record.Status.TransferID || !exists && target.TransferID != "") {
 			return reject("control_target_expired")
-		}
-		if supersede && p != nil {
-			// The previous process is gone, but it may still hold unresolved input
-			// evidence for this binding.
-			if err = p.guardedInputError(); err != nil {
-				return reject("undelivered_inputs")
-			}
 		}
 		if !m.gatewayManagedSupported() {
 			return reject("takeover_unsupported")
@@ -205,7 +205,7 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		status, cliErr := m.runTransferCLI(wait, req)
 		cancel()
 		if cliErr != nil {
-			return reject("takeover_preflight_rejected")
+			return reject(takeoverPreflightReason(status))
 		}
 		if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
 			return reject("takeover_preflight_identity_mismatch")
@@ -261,6 +261,14 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 				return unknown("route_change_incomplete")
 			}
 			return reject("control_target_expired")
+		}
+		if err = m.stopProcessForTakeoverLocked(key, current); err != nil {
+			release()
+			m.lifecycleGate.RUnlock()
+			if settle.call() != nil {
+				return unknown("route_change_incomplete")
+			}
+			return reject(sessionChangeRejectReason(err))
 		}
 		if supersede {
 			err = m.transfers.replace(key, record, previousTransferID)

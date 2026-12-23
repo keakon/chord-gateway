@@ -487,6 +487,91 @@ func (p *ChordProcess) transferActive() bool {
 	return p.inputBlockedLocked()
 }
 
+// takeoverReplaceError reports why an incoming takeover cannot replace p the
+// way /resume would: its transfer, a busy turn, or unconfirmed input. Inputs
+// Chord accepted stay in p's session.
+func (p *ChordProcess) takeoverReplaceError() error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	active := p.stdin != nil || p.cmd != nil && p.cmd.Process != nil && !p.exited
+	switch {
+	case active && p.inputBlockedLocked():
+		return ErrSessionTransferred
+	case p.hasUnconfirmedInputsLocked():
+		return errUnresolvedInputs
+	case active && p.state.Busy:
+		return errProcessBusy
+	}
+	return nil
+}
+
+// stopProcessForTakeoverLocked stops the binding's idle process before an
+// incoming takeover installs its guard, and retires an exited one so the
+// later restore does not inherit it. The caller holds the lifecycle and
+// binding locks.
+func (m *ChordManager) stopProcessForTakeoverLocked(key string, p *ChordProcess) error {
+	if p == nil {
+		return nil
+	}
+	if err := p.takeoverReplaceError(); err != nil {
+		return err
+	}
+	m.removeProcessIfCurrent(key, p)
+	p.TerminateGroup(2 * time.Second)
+	return nil
+}
+
+// takeoverPreflightReason names a rejected preflight from Chord's error code.
+// Chord checks the session directory before the running source: a missing
+// directory is restore_failed, and a session no running process holds is
+// status_unknown. The message only selects the category and is not shown.
+func takeoverPreflightReason(status TransferStatus) string {
+	switch status.ErrorCode {
+	case "restore_failed":
+		if strings.Contains(status.Message, "session directory unavailable") {
+			return "takeover_session_not_found"
+		}
+		return "takeover_restore_blocked"
+	case "target_not_ready":
+		return "takeover_target_not_ready"
+	case "status_unknown":
+		return "takeover_source_not_found"
+	case "wrong_workspace":
+		return "takeover_wrong_workspace"
+	case "wrong_owner_kind":
+		return "takeover_wrong_owner_kind"
+	}
+	return "takeover_preflight_rejected"
+}
+
+// takeoverRejectText explains a refused takeover start. hint renders a
+// command for the current chat.
+func takeoverRejectText(reason, sessionID string, hint func(string) string) string {
+	subject := "the requested session"
+	if sessionID != "" {
+		subject = "session " + sessionID
+	}
+	switch reason {
+	case "transfer_busy":
+		return "A session transfer already blocks this chat. Check it with " + hint("/takeover status") + ", or use " + hint("/new") + " or " + hint("/resume <id>") + " to abandon it."
+	case "takeover_session_not_found":
+		return "Chord found no " + subject + " in this workspace; no transfer was started. Use " + hint("/sessions") + " to list sessions."
+	case "takeover_restore_blocked":
+		return "Chord cannot restore " + subject + " here because its saved metadata or working directory is unavailable; no transfer was started."
+	case "takeover_target_not_ready":
+		return "Chord could not load this workspace's configuration or roles for the target; no transfer was started. Check them on the host."
+	case "takeover_source_not_found":
+		return "No running Chord process holds " + subject + " in this workspace; no transfer was started. Takeover only moves a running TUI session; use " + hint("/resume <id>") + " for a session that is not running."
+	case "takeover_wrong_workspace":
+		return "Chord runs " + subject + " in another workspace; no transfer was started. Take it over from a chat bound to that workspace."
+	case "takeover_wrong_owner_kind":
+		return "Chord does not run " + subject + " in a local TUI; no transfer was started. Takeover only moves a TUI session into a chat; it may already run in a gateway chat."
+	case "takeover_preflight_rejected":
+		return "Chord did not accept the takeover of " + subject + "; no transfer was started. Check the session on the host."
+	}
+	return ""
+}
+
 // ownsTransferLocked reports whether p is the local source or target of the
 // transfer that guards its binding.
 func (p *ChordProcess) ownsTransferLocked(record sessionTransfer) bool {

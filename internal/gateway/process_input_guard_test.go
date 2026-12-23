@@ -16,9 +16,10 @@ import (
 func TestIncomingTakeoverPreservesDisconnectedInputEvidence(t *testing.T) {
 	for _, phase := range []string{"admission", "preflight", "restore", "explicit replacement"} {
 		kinds := []string{"unknown", "receipt", "queue", "storage", "paused"}
-		if phase == "explicit replacement" {
+		if phase != "restore" {
 			// Inputs Chord accepted stay in the old session on an explicit
-			// change; only unconfirmed outcomes keep the original process.
+			// change, including takeover; only unconfirmed outcomes keep the
+			// original process.
 			kinds = []string{"unknown", "receipt", "storage"}
 		}
 		for _, kind := range kinds {

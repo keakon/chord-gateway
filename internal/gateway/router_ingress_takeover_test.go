@@ -101,8 +101,8 @@ func TestIngressTakeoverSupersedePolicy(t *testing.T) {
 	}{
 		{name: "released outgoing guard", state: "released", direction: "outgoing"},
 		{name: "saved outgoing guard", state: "saved", direction: "outgoing"},
-		{name: "draining outgoing guard", state: "draining", direction: "outgoing", reason: "target_not_ready"},
-		{name: "incoming guard", state: "waiting_source", direction: "incoming", reason: "target_not_ready"},
+		{name: "draining outgoing guard", state: "draining", direction: "outgoing", reason: "transfer_busy"},
+		{name: "incoming guard", state: "waiting_source", direction: "incoming", reason: "transfer_busy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
@@ -1386,6 +1386,61 @@ func TestIngressTakeoverObservesOriginalTransfer(t *testing.T) {
 			if scenario != "released" && m.GetProcessForKey(key) != nil {
 				t.Fatal("restored without release or after replacement")
 			}
+		})
+	}
+}
+
+// Like /resume, a takeover replaces the chat's idle process after the source
+// preflight succeeds, instead of refusing because the chat was used before.
+func TestIngressTakeoverReplacesIdleChatProcess(t *testing.T) {
+	r, msg, key := ingressTakeoverFixture(t)
+	s := startTakeoverIngress(t, r, msg)
+	t.Cleanup(func() { r.mgr.StopAll(time.Second) })
+	cfg := *r.mgr.Config()
+	cfg.ChordPath = makeReadyChordBinary(t, "session-1")
+	r.mgr.store.snapshot.Store(&cfg)
+	old, err := r.mgr.GetOrSpawnForKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIngressCondition(t, func() bool { return old.InputReceiptIdentity().RuntimeID != "" })
+	r.mgr.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+		status := TransferStatus{TransferID: req.TransferID, SessionID: req.SessionID, SourceRuntimeID: "source", SourceSessionEpoch: 2, Workspace: req.Workspace, TargetKind: "gateway", TargetInstanceID: req.TargetInstanceID, State: "draining"}
+		if req.Action == transferStatePreflight {
+			status.State = req.Action
+		}
+		return status, nil
+	}
+	dispatchTakeoverInput(t, s, msg, "takeover-over-idle", "/takeover session --timeout 0", im.IngressSubmitted)
+	guard, ok, err := r.mgr.transfers.Get(key)
+	if err != nil || !ok || guard.Direction != "incoming" || old.Alive() || r.mgr.GetProcessForKey(key) != nil {
+		t.Fatalf("takeover did not replace the idle process: guard=%+v ok=%v err=%v alive=%v", guard, ok, err, old.Alive())
+	}
+}
+
+func TestIngressTakeoverExplainsRejectedPreflight(t *testing.T) {
+	// Codes and messages follow Chord's takeover preflight.
+	for _, tc := range []struct{ code, message, reason, notice string }{
+		{"restore_failed", "restore_failed: session directory unavailable", "takeover_session_not_found", "Chord found no session missing"},
+		{"restore_failed", "restore_failed: saved working directory unavailable", "takeover_restore_blocked", "saved metadata or working directory"},
+		{"target_not_ready", "target_not_ready: load roles", "takeover_target_not_ready", "configuration or roles"},
+		{"status_unknown", "source endpoint was not found", "takeover_source_not_found", "No running Chord process holds session missing"},
+		{"wrong_owner_kind", "only TUI and gateway-managed headless can transfer to each other", "takeover_wrong_owner_kind", "Takeover only moves a TUI session"},
+		{"wrong_workspace", "source belongs to another workspace", "takeover_wrong_workspace", "in another workspace"},
+		{"lock_busy", "lock busy", "takeover_preflight_rejected", "Chord did not accept the takeover"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			r, msg, _ := ingressTakeoverFixture(t)
+			s := startTakeoverIngress(t, r, msg)
+			r.mgr.takeoverCLI = func(_ context.Context, _ string, req takeoverRequest) (TransferStatus, error) {
+				status := TransferStatus{TransferID: req.TransferID, SessionID: req.SessionID, Workspace: req.Workspace, State: transferStatePreflight, ErrorCode: tc.code, Message: tc.message}
+				return status, errors.New(tc.message)
+			}
+			got := dispatchTakeoverInput(t, s, msg, "takeover-"+tc.reason, "/takeover missing", im.IngressRejected)
+			if got.Reason != tc.reason {
+				t.Fatalf("reason = %q, want %q", got.Reason, tc.reason)
+			}
+			waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, tc.notice) })
 		})
 	}
 }

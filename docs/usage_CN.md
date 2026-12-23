@@ -90,14 +90,14 @@ Chord 始终未回复的 `/queue` 改动会提示为「未确认」而不是失�
 
 接管支持同一台 macOS 或 Linux 主机、同一 OS 用户、同一规范化工作区下，TUI 与 gateway 管理的 headless 双向移交。Chord 和网关都须支持[接管确认协议](./compatibility_CN.md#会话接管能力)。普通 headless、ACP、其他工作区及 Windows 不在支持范围内。离线会话请使用 `/resume <id>`。
 
-在当前绑定没有存活 Chord 进程的 IM 聊天中，接管运行中的 TUI 会话：
+把运行中的 TUI 会话接管到 IM 聊天：
 
 ```text
 /takeover <session-id> --timeout 30s
 /takeover status
 ```
 
-如果聊天已经绑定了存活进程，需要先显式处理该绑定。从 gateway 移交到新 TUI 时，在 gateway 所在主机的同一工作区运行：
+gateway 会先检查源端。如果 Chord 报告当前工作区没有该会话、没有运行中的进程持有它、它属于其他工作区，或它不是 TUI 会话，回复会说明原因且不做任何改变；未运行的会话请用 `/resume <id>`。检查通过后，接管会像 `/resume` 一样替换聊天当前空闲的进程，Chord 已接纳的输入留在原会话。进程忙碌时须先等待结束或用 `/cancel` 取消，结果未确认的输入仍会阻止接管。从 gateway 移交到新 TUI 时，在 gateway 所在主机的同一工作区运行：
 
 ```sh
 chord -d /path/to/workspace --takeover <session-id> --takeover-timeout 30s

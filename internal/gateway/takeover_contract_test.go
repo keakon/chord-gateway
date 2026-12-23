@@ -151,6 +151,8 @@ func TestChordTakeoverContract_PreflightRejectsWithoutBlockingChat(t *testing.T)
 		t.Fatal("production preflight rejection blocked ordinary chat")
 	}
 	requireContains(t, adapter.lastMessage().text, "no transfer was started")
+	// Chord reports the missing session directory, so the reply names it.
+	requireContains(t, adapter.lastMessage().text, "Chord found no session missing-session")
 	// An explicit start can still fail preflight after a previously successful
 	// read-only check. The machine response must prove no mutating dispatch.
 	canonical, err := filepath.EvalSymlinks(workspace)
