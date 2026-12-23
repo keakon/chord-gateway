@@ -141,7 +141,7 @@ func (r *NotificationRouter) enqueueIngressDispatchDiagnostic(msg im.IncomingMes
 		text = "The process is busy. Send " + r.ingressCommandHint(msg, "/cancel") + " before changing the session."
 	}
 	if result.Reason == "session_transferred" {
-		text = "The session was transferred elsewhere. Check " + r.ingressCommandHint(msg, "/takeover status") + " for the transfer outcome before changing the session."
+		text = r.ingressTransferGuardText(msg)
 	}
 	switch result.Reason {
 	case "session_not_found", "session_in_use", "session_resume_failed", "session_start_failed", "session_change_failed":
@@ -153,7 +153,9 @@ func (r *NotificationRouter) enqueueIngressDispatchDiagnostic(msg im.IncomingMes
 		text = sessionChangeFailureText(result.Reason, session)
 	}
 	if cmd := parseIMCommand(msg.Text); cmd.Type == "takeover" {
-		if takeoverText := takeoverRejectText(result.Reason, cmd.SessionID, func(command string) string { return r.ingressCommandHint(msg, command) }); takeoverText != "" {
+		if result.Reason == "transfer_busy" {
+			text = "No new transfer was started. " + r.ingressTransferGuardText(msg)
+		} else if takeoverText := takeoverRejectText(result.Reason, cmd.SessionID, func(command string) string { return r.ingressCommandHint(msg, command) }); takeoverText != "" {
 			text = takeoverText
 		}
 	}

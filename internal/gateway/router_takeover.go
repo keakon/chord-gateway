@@ -73,27 +73,30 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 		return
 	}
 	p := m.GetProcessForKey(key)
-	if p != nil && !m.transferBlocked(key) && takeoverAlreadyRunning(p, cmd.SessionID) {
+	guard, err := m.takeoverGuardLocked(key, p)
+	if err != nil {
 		release()
 		m.lifecycleGate.RUnlock()
-		r.sendTextForKey(key, chat, "✅ Session is already running in this chat; no transfer is needed.")
+		r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
 		return
 	}
-	if m.transferBlocked(key) {
+	if (guard.verdict == takeoverGuardFree || guard.record.activated()) && takeoverAlreadyRunning(p, cmd.SessionID) {
 		release()
 		m.lifecycleGate.RUnlock()
-		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
+		r.sendTextForKey(key, chat, takeoverAlreadyRunningText)
 		return
 	}
-	if p != nil {
-		if err := p.takeoverReplaceError(); err != nil {
-			if !(errors.Is(err, ErrSessionTransferred) && m.transferBlocked(key)) {
-				release()
-				m.lifecycleGate.RUnlock()
-				r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
-				return
-			}
-		}
+	if guard.verdict == takeoverGuardBusy {
+		release()
+		m.lifecycleGate.RUnlock()
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverBusyText(guard, plainCommandHint))
+		return
+	}
+	if err := takeoverPrecheckError(guard, p); err != nil {
+		release()
+		m.lifecycleGate.RUnlock()
+		r.sendTextForKey(key, chat, r.takeoverReplaceErrorText(key, err, plainCommandHint))
+		return
 	}
 	release()
 	m.lifecycleGate.RUnlock()
@@ -104,18 +107,32 @@ func (r *NotificationRouter) handleTakeover(ws *config.Workspace, chat, key stri
 	go r.prepareIncomingTakeover(ws, chat, key, cmd, operation)
 }
 
+const takeoverAlreadyRunningText = "✅ Session is already running in this chat; no transfer is needed."
+
 func plainCommandHint(command string) string { return command }
 
 // takeoverReplaceErrorText explains why takeover cannot replace the chat's
 // current process.
-func takeoverReplaceErrorText(err error) string {
+func (r *NotificationRouter) takeoverReplaceErrorText(key string, err error, hint func(string) string) string {
 	switch {
 	case errors.Is(err, errProcessBusy):
-		return "⚠️ The process is busy. Send /cancel before changing the session."
+		return "⚠️ The process is busy. Send " + hint("/cancel") + " before changing the session."
 	case errors.Is(err, ErrSessionTransferred):
-		return "⚠️ " + ErrSessionTransferred.Error()
+		return "⚠️ " + r.transferGuardTextForKey(key, hint)
 	}
 	return err.Error()
+}
+
+// transferGuardTextForKey describes the binding's current transfer guard.
+func (r *NotificationRouter) transferGuardTextForKey(key string, hint func(string) string) string {
+	if r.mgr == nil || r.mgr.transfers == nil {
+		return ErrSessionTransferred.Error()
+	}
+	guard, _, err := r.mgr.takeoverGuardSnapshot(key)
+	if err != nil {
+		return "Transfer storage could not be loaded; automatic input remains blocked."
+	}
+	return transferGuardText(guard, hint)
 }
 
 func takeoverAlreadyRunning(p *ChordProcess, sessionID string) bool {
@@ -131,7 +148,8 @@ func takeoverAlreadyRunning(p *ChordProcess, sessionID string) bool {
 			return false
 		}
 	}
-	active := p.stdin != nil || p.cmd != nil && p.cmd.Process != nil && !p.exited
+	// A process the gateway is stopping, or one that exited, no longer runs it.
+	active := p.stdin != nil && !p.exited && !p.stoppedByGateway
 	return active && !p.inputBlockedLocked() && p.state.SessionID == sessionID && p.expectedSessionID == "" && !p.readyPaused
 }
 
@@ -140,9 +158,34 @@ func takeoverAlreadyRunning(p *ChordProcess, sessionID string) bool {
 // the source with a mutating start request.
 func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat, key string, cmd im.IMCommand, operation *chatOperation) {
 	m := r.mgr
+	// Settle a guard the gateway can resolve itself before deciding: a source
+	// that already saved the session releases it next, and only the source
+	// knows whether an incoming transfer finished.
+	guard, _, err := m.takeoverGuardSnapshot(key)
+	if err == nil && guard.verdict == takeoverGuardSettling {
+		m.waitTakeoverGuardSettled(operation.context(), key)
+	} else if err == nil && guard.verdict == takeoverGuardQuery {
+		r.observeTakeover(ws, chat, key, false, nil, operation)
+	}
+	guard, existing, err := m.takeoverGuardSnapshot(key)
+	if err != nil {
+		r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
+		return
+	}
+	if (guard.verdict == takeoverGuardFree || guard.record.activated()) && takeoverAlreadyRunning(existing, cmd.SessionID) {
+		r.sendTextForKey(key, chat, takeoverAlreadyRunningText)
+		return
+	}
+	if guard.verdict != takeoverGuardFree && guard.verdict != takeoverGuardReplace {
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverBusyText(guard, plainCommandHint))
+		return
+	}
 	// Only the process that existed before preflight may be replaced. One
 	// started while the source was checked belongs to newer input.
-	existing := m.GetProcessForKey(key)
+	guardID := ""
+	if guard.exists {
+		guardID = guard.record.Status.TransferID
+	}
 	req := takeoverRequest{Action: transferStatePreflight, TransferID: "transfer-" + rand.Text(), SessionID: cmd.SessionID, TargetInstanceID: "binding-" + rand.Text(), Workspace: ws.Path, WorkDir: ws.Path, StateDir: config.Expand(m.Config().ChordStateDir)}
 	ctx, cancel := context.WithTimeout(operation.context(), 10*time.Second)
 	done := make(chan struct{})
@@ -162,17 +205,15 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	}
 	defer releaseChat()
 	if err != nil {
-		m.lifecycleGate.RLock()
-		release := m.acquireKeyLock(key)
-		current := m.GetProcessForKey(key)
-		alreadyRunning := current != nil && takeoverAlreadyRunning(current, cmd.SessionID)
-		release()
-		m.lifecycleGate.RUnlock()
-		if !alreadyRunning {
-			r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText(takeoverPreflightReason(status), cmd.SessionID, plainCommandHint))
+		// A takeover that completed while this one was checked already runs
+		// the session here; Chord then reports this chat as its owner.
+		current, _, getErr := m.takeoverGuardSnapshot(key)
+		alreadyRunning := getErr == nil && (current.verdict == takeoverGuardFree || current.record.activated()) && takeoverAlreadyRunning(m.GetProcessForKey(key), cmd.SessionID)
+		if alreadyRunning {
+			r.sendTextForKey(key, chat, takeoverAlreadyRunningText)
 			return
 		}
-		r.sendTextForKey(key, chat, "✅ Session is already running in this chat; no transfer is needed.")
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText(takeoverPreflightReason(status), cmd.SessionID, plainCommandHint))
 		return
 	}
 	if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
@@ -187,26 +228,28 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 		r.sendTextForKey(key, chat, "⚠️ Gateway is shutting down.")
 		return
 	}
-	previous, exists, storeErr := m.transfers.Get(key)
+	current := m.GetProcessForKey(key)
+	latest, storeErr := m.takeoverGuardLocked(key, current)
 	if storeErr != nil {
 		releaseBinding()
 		r.sendTextForKey(key, chat, "❌ Transfer storage could not be loaded; automatic input remains blocked.")
 		return
 	}
-	supersede := exists && previous.Direction == "outgoing"
-	if exists && !supersede {
+	// A guard that ended while the source was checked leaves the binding free.
+	// A different or newer guard means another transfer started meanwhile.
+	if latest.exists && latest.record.Status.TransferID != guardID || latest.verdict != takeoverGuardFree && latest.verdict != takeoverGuardReplace {
 		releaseBinding()
-		r.sendTextForKey(key, chat, "⚠️ "+takeoverRejectText("transfer_busy", cmd.SessionID, plainCommandHint))
+		r.sendTextForKey(key, chat, "⚠️ "+takeoverBusyText(latest, plainCommandHint))
 		return
 	}
-	if current := m.GetProcessForKey(key); current != existing {
+	if current != existing {
 		releaseBinding()
-		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat started another Chord process while the source was checked; no transfer was started. Retry /takeover once it is idle.")
+		r.sendTextForKey(key, chat, "⚠️ target_not_ready: this chat started another Chord process while the source was checked; no transfer was started. Send /takeover again once it is idle.")
 		return
 	}
-	if err := m.stopProcessForTakeoverLocked(key, existing, supersede); err != nil {
+	if err := m.stopProcessForTakeoverLocked(key, current, takeoverAbandonsProcess(latest, current)); err != nil {
 		releaseBinding()
-		r.sendTextForKey(key, chat, takeoverReplaceErrorText(err))
+		r.sendTextForKey(key, chat, r.takeoverReplaceErrorText(key, err, plainCommandHint))
 		return
 	}
 	status.State = "waiting_source"
@@ -214,8 +257,8 @@ func (r *NotificationRouter) prepareIncomingTakeover(ws *config.Workspace, chat,
 	status.SourceSessionEpoch = 0
 	record := sessionTransfer{Status: status, Direction: "incoming"}
 	var persistErr error
-	if supersede {
-		persistErr = m.transfers.replace(key, record, previous.Status.TransferID)
+	if latest.stored {
+		persistErr = m.transfers.replace(key, record, latest.storedID)
 	} else {
 		persistErr = m.transfers.update(key, &record, "")
 	}
@@ -560,7 +603,7 @@ func (r *NotificationRouter) routeTransferGuard(ws *config.Workspace, chat, key 
 			}
 		}
 	}
-	r.sendTextForKey(key, chat, "⚠️ "+ErrSessionTransferred.Error())
+	r.sendTextForKey(key, chat, "⚠️ "+r.transferGuardTextForKey(key, plainCommandHint))
 	return true
 }
 

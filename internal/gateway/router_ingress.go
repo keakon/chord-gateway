@@ -624,3 +624,14 @@ func (r *NotificationRouter) ingressCommandHint(msg im.IncomingMessage, command 
 	target.ChatKind = msg.ChatKind
 	return r.commandHint(msg.IMType, target, command)
 }
+
+// ingressTransferGuardText describes the transfer that blocks the chat of msg.
+func (r *NotificationRouter) ingressTransferGuardText(msg im.IncomingMessage) string {
+	hint := func(command string) string { return r.ingressCommandHint(msg, command) }
+	ws, err := r.getConfig().ResolveWorkspace(msg.IMType, msg.ChatID)
+	if err != nil || ws == nil {
+		return transferGuardText(takeoverGuard{}, hint)
+	}
+	key := (processKey{workspaceID: ws.ID, imType: msg.IMType, chatID: msg.ChatID}).String()
+	return r.transferGuardTextForKey(key, hint)
+}

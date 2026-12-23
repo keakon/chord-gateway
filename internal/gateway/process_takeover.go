@@ -505,19 +505,38 @@ func (p *ChordProcess) takeoverReplaceError() error {
 	return nil
 }
 
+// takeoverAbandonError permits replacing this process's own transfer while
+// retaining the input and busy checks required for an explicit session change.
+func (p *ChordProcess) takeoverAbandonError() error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	active := p.stdin != nil || p.cmd != nil && p.cmd.Process != nil && !p.exited
+	if p.hasUnconfirmedInputsLocked() {
+		return errUnresolvedInputs
+	}
+	if active && p.state.Busy {
+		return errProcessBusy
+	}
+	return nil
+}
+
 // stopProcessForTakeoverLocked stops the binding's idle process before an
 // incoming takeover installs its guard, and retires an exited one so the
-// later restore does not inherit it. The caller holds the lifecycle and
-// binding locks.
-func (m *ChordManager) stopProcessForTakeoverLocked(key string, p *ChordProcess, supersedingTransfer bool) error {
+// later restore does not inherit it. An abandoned process is the local side of
+// the transfer the takeover replaces; it can stop the source only after the
+// input and busy checks pass. The caller holds the lifecycle and binding locks.
+func (m *ChordManager) stopProcessForTakeoverLocked(key string, p *ChordProcess, abandon bool) error {
 	if p == nil {
 		return nil
 	}
-	if err := p.takeoverReplaceError(); err != nil {
-		if supersedingTransfer && errors.Is(err, ErrSessionTransferred) {
-			return nil
+	if abandon {
+		if err := p.takeoverAbandonError(); err != nil {
+			return err
 		}
-		return err
+	} else {
+		if err := p.takeoverReplaceError(); err != nil {
+			return err
+		}
 	}
 	m.removeProcessIfCurrent(key, p)
 	p.TerminateGroup(2 * time.Second)
@@ -556,7 +575,7 @@ func takeoverRejectText(reason, sessionID string, hint func(string) string) stri
 	}
 	switch reason {
 	case "transfer_busy":
-		return "A session transfer already blocks this chat. Check it with " + hint("/takeover status") + ", or use " + hint("/new") + " or " + hint("/resume <id>") + " to abandon it."
+		return "A session transfer already blocks this chat; no new transfer was started. Send " + hint("/new") + " or " + hint("/resume <id>") + " to abandon it."
 	case "takeover_session_not_found":
 		return "Chord found no " + subject + " in this workspace; no transfer was started. Use " + hint("/sessions") + " to list sessions."
 	case "takeover_restore_blocked":

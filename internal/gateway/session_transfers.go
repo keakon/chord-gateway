@@ -21,7 +21,7 @@ const (
 	transferActionManualRecovery = "manual-recovery"
 )
 
-var ErrSessionTransferred = errors.New("session transfer blocks this binding; check /takeover status or explicitly use /new or /resume")
+var ErrSessionTransferred = errors.New("a session transfer blocks this chat; send /new or /resume <id> to continue here")
 
 // TransferStatus is the bounded public coordinator response. It contains no
 // queued text, model output, secrets or tool arguments.

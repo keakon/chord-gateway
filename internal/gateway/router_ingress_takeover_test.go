@@ -98,11 +98,12 @@ func TestIngressTakeoverSupersedePolicy(t *testing.T) {
 		state     string
 		direction string
 		reason    string
+		queries   int
 	}{
 		{name: "released outgoing guard", state: "released", direction: "outgoing"},
 		{name: "saved outgoing guard", state: "saved", direction: "outgoing"},
 		{name: "draining outgoing guard", state: "draining", direction: "outgoing"},
-		{name: "incoming guard", state: "waiting_source", direction: "incoming", reason: "transfer_busy"},
+		{name: "incoming guard", state: "waiting_source", direction: "incoming", reason: "transfer_busy", queries: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
@@ -140,7 +141,9 @@ func TestIngressTakeoverSupersedePolicy(t *testing.T) {
 			msg.SetAdmissionTicket(&im.AdmissionTicket{Identity: identity})
 			got := r.dispatchIngressTakeover(context.Background(), msg, key, im.IMCommand{Type: "takeover", Action: "start", SessionID: "session", Timeout: new(time.Duration)}, nil)
 			if tc.reason != "" {
-				if got.State != im.IngressRejected || got.Reason != tc.reason || calls != 0 {
+				// The gateway asks the source about an unfinished incoming transfer
+				// itself before refusing; it never sends a mutating start.
+				if got.State != im.IngressRejected || got.Reason != tc.reason || calls != tc.queries {
 					t.Fatalf("result=%+v calls=%d", got, calls)
 				}
 				if guard, ok, err := m.transfers.Get(key); err != nil || !ok || guard.Status.TransferID != finished.Status.TransferID {

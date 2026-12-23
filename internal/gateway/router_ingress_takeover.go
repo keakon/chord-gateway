@@ -103,6 +103,28 @@ func (r *NotificationRouter) clearTakeoverRouteOwner(key, revision, transferID s
 // dispatchIngressTakeover returns evidence from this exact transfer operation.
 // DispatchAccepted releases the gate before calling it.
 func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg im.IncomingMessage, key string, cmd im.IMCommand, target *im.IngressControlTarget, recordIDs ...string) (result DispatchResult) {
+	return r.dispatchIngressTakeoverStep(parent, msg, key, cmd, target, false, recordIDs...)
+}
+
+// takeoverRefreshTarget recaptures the binding after the gateway itself
+// settled the transfer guard on behalf of the same /takeover request.
+func (r *NotificationRouter) takeoverRefreshTarget(key string) *im.IngressControlTarget {
+	record, _, _ := r.mgr.transfers.Get(key)
+	target := &im.IngressControlTarget{TransferID: record.Status.TransferID}
+	p := r.mgr.GetProcessForKey(key)
+	if p == nil {
+		return target
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	target.RuntimeID, target.SessionEpoch, target.SessionID, target.BindingInstanceID = p.runtimeID, p.sessionEpoch, p.state.SessionID, p.bindingInstanceID
+	if record.Status.TransferID == "" && record.observesLocalSource(p.state.Transfer, p.bindingInstanceID) {
+		target.TransferID = p.state.Transfer.TransferID
+	}
+	return target
+}
+
+func (r *NotificationRouter) dispatchIngressTakeoverStep(parent context.Context, msg im.IncomingMessage, key string, cmd im.IMCommand, target *im.IngressControlTarget, refreshed bool, recordIDs ...string) (result DispatchResult) {
 	reject := func(reason string) DispatchResult { return DispatchResult{"rejected", reason} }
 	unknown := func(reason string) DispatchResult { return DispatchResult{"unknown", reason} }
 	m := r.mgr
@@ -151,11 +173,6 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 			return reject("control_target_expired")
 		}
 	}
-	// An explicit takeover replaces the binding's previous transfer guard after
-	// preflight validates the new source. The old source finishes its own
-	// transfer independently; its observer can no longer publish into this
-	// binding once the guard identity changes.
-	supersede := exists && record.Direction == "outgoing"
 	localPreparation := false
 	if p != nil && (!exists || cmd.Action == "status" && record.activated()) {
 		state := p.State()
@@ -180,18 +197,41 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		if cmd.Action != "start" || cmd.SessionID == "" {
 			return reject("invalid_takeover")
 		}
-		if exists && !supersede {
-			return reject("transfer_busy")
-		}
-		// Like /resume, takeover replaces the chat's idle process. A busy turn,
-		// unconfirmed input or a transfer on that process still refuses it.
-		if p != nil {
-			if err = p.takeoverReplaceError(); err != nil && !(supersede && errors.Is(err, ErrSessionTransferred)) {
-				return reject(sessionChangeRejectReason(err))
-			}
-		}
 		if target != nil && (exists && target.TransferID != record.Status.TransferID || !exists && target.TransferID != "") {
 			return reject("control_target_expired")
+		}
+		guard, guardErr := m.takeoverGuardLocked(key, p)
+		if guardErr != nil {
+			return reject("transfer_storage_unavailable")
+		}
+		if (guard.verdict == takeoverGuardFree || guard.record.activated()) && takeoverAlreadyRunning(p, cmd.SessionID) {
+			r.enqueueIngressReply(msg, takeoverAlreadyRunningText)
+			return DispatchResult{"completed", ""}
+		}
+		// Settle a guard the gateway can resolve itself, then decide this same
+		// request once more: a source that saved the session releases it next,
+		// and only the source knows whether an incoming transfer finished.
+		if !refreshed && (guard.verdict == takeoverGuardSettling || guard.verdict == takeoverGuardQuery) {
+			releaseGate()
+			releaseGate = func() {}
+			if guard.verdict == takeoverGuardSettling {
+				m.waitTakeoverGuardSettled(ctx, key)
+			} else {
+				r.dispatchIngressTakeoverStep(parent, msg, key, im.IMCommand{Type: "takeover", Action: "status"}, &im.IngressControlTarget{TransferID: guard.record.Status.TransferID}, true)
+			}
+			if ctx.Err() != nil {
+				return reject("authorization_changed")
+			}
+			return r.dispatchIngressTakeoverStep(parent, msg, key, cmd, r.takeoverRefreshTarget(key), true, recordIDs...)
+		}
+		if guard.verdict != takeoverGuardFree && guard.verdict != takeoverGuardReplace {
+			return reject("transfer_busy")
+		}
+		// Like /resume, takeover replaces the chat's idle process. A busy turn
+		// or unconfirmed input on that process still refuses it, unless it is
+		// the local side of the transfer this takeover replaces.
+		if err = takeoverPrecheckError(guard, p); err != nil {
+			return reject(sessionChangeRejectReason(err))
 		}
 		if !m.gatewayManagedSupported() {
 			return reject("takeover_unsupported")
@@ -203,6 +243,18 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		status, cliErr := m.runTransferCLI(wait, req)
 		cancel()
 		if cliErr != nil {
+			// A takeover that completed while this one was checked already runs
+			// the session here; Chord then reports this chat as its owner.
+			if unlock, e := r.lockIngressTakeover(ctx, ticket, lease); e == nil {
+				current := m.GetProcessForKey(key)
+				latest, getErr := m.takeoverGuardLocked(key, current)
+				alreadyRunning := getErr == nil && (latest.verdict == takeoverGuardFree || latest.record.activated()) && takeoverAlreadyRunning(current, cmd.SessionID)
+				unlock()
+				if alreadyRunning {
+					r.enqueueIngressReply(msg, takeoverAlreadyRunningText)
+					return DispatchResult{"completed", ""}
+				}
+			}
 			return reject(takeoverPreflightReason(status))
 		}
 		if status.State != transferStatePreflight || status.Workspace == "" || status.SourceRuntimeID == "" || status.TransferID != req.TransferID || status.SessionID != req.SessionID || status.TargetKind != "gateway" || status.TargetInstanceID != req.TargetInstanceID {
@@ -235,24 +287,21 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 		}()
 		// Capture and persist the exact source identity before the mutating request.
 		status.State = "waiting_source"
-		previousTransferID := ""
-		if supersede {
-			previousTransferID = record.Status.TransferID
+		guardID := ""
+		if guard.exists {
+			guardID = guard.record.Status.TransferID
 		}
 		record = sessionTransfer{Status: status, Direction: "incoming"}
 		m.lifecycleGate.RLock()
 		release := m.acquireKeyLock(key)
 		current := m.GetProcessForKey(key)
-		// Only the guard this takeover supersedes may still block the binding;
-		// anything else means the binding changed after the preflight validated it.
-		guardBlocks := func() bool {
-			latest, ok, getErr := m.transfers.Get(key)
-			if getErr != nil {
-				return true
-			}
-			return ok && (!supersede || latest.Status.TransferID != previousTransferID)
-		}
-		if m.shuttingDown.Load() || guardBlocks() || current != p {
+		// A guard that ended while the source was checked leaves the binding
+		// free. A different or unfinished guard means the binding changed after
+		// the preflight validated it.
+		latest, latestErr := m.takeoverGuardLocked(key, current)
+		guardBlocks := latestErr != nil || latest.exists && latest.record.Status.TransferID != guardID ||
+			latest.verdict != takeoverGuardFree && latest.verdict != takeoverGuardReplace
+		if m.shuttingDown.Load() || guardBlocks || current != p {
 			release()
 			m.lifecycleGate.RUnlock()
 			if settle.call() != nil {
@@ -260,7 +309,7 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 			}
 			return reject("control_target_expired")
 		}
-		if err = m.stopProcessForTakeoverLocked(key, current, supersede); err != nil {
+		if err = m.stopProcessForTakeoverLocked(key, current, takeoverAbandonsProcess(latest, current)); err != nil {
 			release()
 			m.lifecycleGate.RUnlock()
 			if settle.call() != nil {
@@ -268,8 +317,8 @@ func (r *NotificationRouter) dispatchIngressTakeover(parent context.Context, msg
 			}
 			return reject(sessionChangeRejectReason(err))
 		}
-		if supersede {
-			err = m.transfers.replace(key, record, previousTransferID)
+		if latest.stored {
+			err = m.transfers.replace(key, record, latest.storedID)
 		} else {
 			err = m.transfers.update(key, &record, "")
 		}

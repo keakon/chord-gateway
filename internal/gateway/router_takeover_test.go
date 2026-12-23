@@ -129,7 +129,7 @@ func TestActivatedTransferPinMismatchGuidesExplicitRecovery(t *testing.T) {
 
 	r.handleChordCommand(&config.Workspace{ID: "test", Path: workspace}, "chat", im.IMCommand{Type: "status"}, "wechat", nil)
 	messages := adapter.sentMessages()
-	if len(messages) != 1 || !strings.Contains(messages[0].text, "/takeover status") ||
+	if len(messages) != 1 || strings.Contains(messages[0].text, "/takeover status") ||
 		!strings.Contains(messages[0].text, "/new") || !strings.Contains(messages[0].text, "/resume") {
 		t.Fatalf("recovery guidance = %#v", messages)
 	}
@@ -301,7 +301,11 @@ func TestTakeoverDoesNotHideExistingTransferForSameSession(t *testing.T) {
 
 	router.handleTakeover(&m.Config().Workspaces[0], "chat", p.key, parseTakeoverCommand("session-1"))
 
-	requireContains(t, adapter.lastMessage().text, "already blocks this chat")
+	// The first transfer still runs on its live source, so it keeps the chat.
+	requireContains(t, adapter.lastMessage().text, "is moving to another Chord process")
+	if strings.Contains(adapter.lastMessage().text, "/takeover status") {
+		t.Fatalf("busy guidance asks the user to inspect the transfer: %q", adapter.lastMessage().text)
+	}
 	if starts.Load() != 0 {
 		t.Fatalf("existing transfer dispatched %d start requests", starts.Load())
 	}
@@ -413,7 +417,7 @@ func TestIncomingTakeoverReplacesOutgoingGuardOnly(t *testing.T) {
 				if starts.Load() != 1 || guard.Direction != "incoming" || guard.Status.TransferID == previous.Status.TransferID {
 					t.Fatalf("outgoing guard was not replaced: starts=%d guard=%#v", starts.Load(), guard)
 				}
-			} else if starts.Load() != 0 || guard.Status.TransferID != previous.Status.TransferID || !strings.Contains(adapter.lastMessage().text, "already blocks") {
+			} else if starts.Load() != 0 || guard.Status.TransferID != previous.Status.TransferID || !strings.Contains(adapter.lastMessage().text, "No new transfer was started") {
 				t.Fatalf("incoming guard was replaced: starts=%d guard=%#v message=%q", starts.Load(), guard, adapter.lastMessage().text)
 			}
 		})
