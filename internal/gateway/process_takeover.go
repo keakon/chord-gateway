@@ -633,10 +633,12 @@ var errProcessBusy = errors.New("process is busy")
 
 // Replace ordinary sessions under the same lifecycle boundary as preparation.
 // An implicit reconnect cannot stop a source that has begun transferring.
-func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProcess, error) {
+// It also returns the pin it replaced, so a session change that fails to
+// start can hand the binding back to its previous session.
+func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProcess, string, error) {
 	if p := m.GetProcessForKey(key); p != nil {
 		if err := p.refreshPendingInputStatus(context.Background()); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	m.lifecycleGate.RLock()
@@ -644,10 +646,10 @@ func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProces
 	release := m.acquireKeyLock(key)
 	defer release()
 	if m.shuttingDown.Load() {
-		return nil, ErrManagerShuttingDown
+		return nil, "", ErrManagerShuttingDown
 	}
 	if m.transferBlocked(key) {
-		return nil, ErrSessionTransferred
+		return nil, "", ErrSessionTransferred
 	}
 	if p := m.GetProcessForKey(key); p != nil {
 		p.mu.RLock()
@@ -656,30 +658,60 @@ func (m *ChordManager) replaceOrdinarySession(key, session string) (*ChordProces
 		guarded := p.hasGuardedInputsLocked()
 		p.mu.RUnlock()
 		if blocked {
-			return nil, ErrSessionTransferred
+			return nil, "", ErrSessionTransferred
 		}
 		if guarded {
-			return nil, errUnresolvedInputs
+			return nil, "", errUnresolvedInputs
 		}
 		if busy {
-			return nil, errProcessBusy
+			return nil, "", errProcessBusy
 		}
 	}
 	if err := m.retireActivatedTransferLocked(key); err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	previous := ""
+	if m.pins != nil {
+		previous = m.pins.Get(pinKeyForBinding(key))
 	}
 	if session != "" {
 		if m.pins != nil {
 			if err := m.pins.Set(pinKeyForBinding(key), session); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		}
-		return m.spawnWithArgsForKeyLocked(key, "--resume", session)
+		p, err := m.spawnWithArgsForKeyLocked(key, "--resume", session)
+		if err != nil {
+			if rollbackErr := m.rollbackSessionPin(key, session, previous); rollbackErr != nil {
+				err = errors.Join(err, rollbackErr)
+			}
+			return nil, previous, err
+		}
+		return p, previous, nil
 	}
 	if err := m.clearSessionPinForKey(key); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return m.spawnWithArgsForKeyLocked(key)
+	p, err := m.spawnWithArgsForKeyLocked(key)
+	if err != nil {
+		if rollbackErr := m.rollbackSessionPin(key, "", previous); rollbackErr != nil {
+			err = errors.Join(err, rollbackErr)
+		}
+		return nil, previous, err
+	}
+	return p, previous, nil
+}
+
+// rollbackSessionPin restores the pin only while the binding still holds the
+// attempted value, so a newer session switch is never overwritten.
+func (m *ChordManager) rollbackSessionPin(key, attempted, previous string) error {
+	if m.pins == nil || attempted == previous {
+		return nil
+	}
+	if err := m.pins.SetIf(pinKeyForBinding(key), attempted, previous); err != nil {
+		return fmt.Errorf("restore session pin after failed spawn: %w", err)
+	}
+	return nil
 }
 func (m *ChordManager) publishSessionPin(p *ChordProcess, session string) error {
 	release := m.acquireKeyLock(p.key)
@@ -703,8 +735,10 @@ func (m *ChordManager) retireActivatedTransferLocked(key string) error {
 	return m.transfers.update(key, nil, record.Status.TransferID)
 }
 
-// Failure cleanup applies only to the exact process that failed the resume.
-func (m *ChordManager) discardFailedResume(key string, p *ChordProcess, session string) {
+// Failure cleanup applies only to the exact process that failed the session
+// change. The binding returns to the pin it had before the change, unless a
+// newer session switch has already replaced the attempted pin.
+func (m *ChordManager) discardFailedSessionChange(key string, p *ChordProcess, attempted, previous string) {
 	m.lifecycleGate.RLock()
 	defer m.lifecycleGate.RUnlock()
 	release := m.acquireKeyLock(key)
@@ -714,9 +748,9 @@ func (m *ChordManager) discardFailedResume(key string, p *ChordProcess, session 
 	}
 	m.removeProcessIfCurrent(key, p)
 	p.TerminateGroup(2 * time.Second)
-	if m.pins != nil {
-		if err := m.pins.ClearIf(pinKeyForBinding(key), session); err != nil {
-			log.Warnf("clear failed resume pin: %v", err)
+	if m.pins != nil && m.pins.Get(pinKeyForBinding(key)) == attempted {
+		if err := m.pins.Set(pinKeyForBinding(key), previous); err != nil {
+			log.Warnf("restore pin after failed session change: %v", err)
 		}
 	}
 }

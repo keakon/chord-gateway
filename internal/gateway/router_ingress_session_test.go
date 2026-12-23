@@ -445,3 +445,52 @@ func TestIngressDispatchDiagnosticExplainsBusySessionChange(t *testing.T) {
 		t.Fatalf("busy diagnostic = %q", last)
 	}
 }
+
+func makeFailingChordBinary(t *testing.T, stderr string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "failing-chord.sh")
+	script := "#!/bin/sh\nprintf '%s\\n' " + shellQuote(stderr) + " >&2\nexit 1\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Chord refusing to open a session before readiness is a confirmed failure:
+// the change is rejected at once with its category, and the binding returns
+// to its previous session instead of keeping a pin that cannot start.
+func TestIngressSessionChangeStartFailureRestoresPreviousSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, stderr, reason, notice string
+	}{
+		{"missing", "Error: session missing not found or has no messages in the current project", "session_not_found", "was not found"},
+		{"locked", "Error: session missing is already open in another Chord process (PID 42); close that process", "session_in_use", "another Chord process has it open"},
+		{"restore", "Error: restore_failed: paused session: saved working directory is unavailable", "session_resume_failed", "saved environment"},
+		{"other", "Error: unexpected startup failure", "session_start_failed", "could not start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, msg, key := ingressTakeoverFixture(t)
+			s := startTakeoverIngress(t, r, msg)
+			t.Cleanup(func() { r.mgr.StopAll(time.Second) })
+			if err := r.mgr.pins.Set(pinKeyForBinding(key), "previous"); err != nil {
+				t.Fatal(err)
+			}
+			cfg := *r.mgr.Config()
+			cfg.ChordPath = makeFailingChordBinary(t, tc.stderr)
+			r.mgr.store.snapshot.Store(&cfg)
+			started := time.Now()
+			got := dispatchTakeoverInput(t, s, msg, "resume-"+tc.name, "/resume missing", im.IngressRejected)
+			if got.Reason != tc.reason || time.Since(started) > 10*time.Second {
+				t.Fatalf("result = %+v after %v, want %s promptly", got, time.Since(started), tc.reason)
+			}
+			if pin := r.mgr.pins.Get(pinKeyForBinding(key)); pin != "previous" || r.mgr.GetProcessForKey(key) != nil {
+				t.Fatalf("failed resume kept pin=%q process=%v", pin, r.mgr.GetProcessForKey(key))
+			}
+			route, err := s.store.GetRoute(msg.AdmissionTicket().Identity)
+			if err != nil || route.Phase != "active" || route.SessionID != "previous" {
+				t.Fatalf("route after failed resume = %+v, err=%v", route, err)
+			}
+			waitIngressCondition(t, func() bool { return ingressTakeoverNotice(r, tc.notice) })
+		})
+	}
+}

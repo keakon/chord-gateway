@@ -137,6 +137,36 @@ func (s *sessionPinStore) Set(key, sessionID string) error {
 	return nil
 }
 
+// SetIf changes a pin only if it still matches the expected session. An empty
+// expected session matches an absent pin.
+func (s *sessionPinStore) SetIf(key, expected, sessionID string) error {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	current, exists := s.pins[key]
+	if expected == "" && exists || expected != "" && (!exists || current != expected) {
+		s.mu.Unlock()
+		return nil
+	}
+	next := maps.Clone(s.pins)
+	s.mu.Unlock()
+	if next == nil {
+		next = make(map[string]string)
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		delete(next, key)
+	} else {
+		next[key] = sessionID
+	}
+	if err := s.savePins(next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.pins = next
+	s.mu.Unlock()
+	return nil
+}
+
 // ClearIf cannot erase a pin published by a newer runtime/session switch.
 func (s *sessionPinStore) ClearIf(key, sessionID string) error {
 	s.persistMu.Lock()

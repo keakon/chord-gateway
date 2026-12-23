@@ -59,7 +59,7 @@ Telegram uses underscores for `/question_interact`, `/question_withdraw`, and `/
 | `!<command>` / `！<command>` | Send a Chord `local_shell` command through the bound workspace and return Chord's stdout/stderr result |
 | `/todos` | Show the current todo list |
 | `/new` | Ask the current Chord process to start a new session; if no process is available, clear the current session pin and start a fresh Chord process |
-| `/resume <id>` | Resume and pin a specific session; if the session cannot be resumed, the pin is cleared and the user is notified |
+| `/resume <id>` | Resume and pin a specific session; if Chord cannot open it, the binding keeps its previous session and the reply says why (not found, open in another Chord process, or a saved environment Chord rejected) |
 | `/takeover <id> [--timeout <duration>]` | Take over a running TUI session into this chat and continue its running agents |
 | `/takeover status` | Query the current binding's transfer without starting a new request |
 | `/models [model_pool]` | Show the current model pool, or switch to a named pool |

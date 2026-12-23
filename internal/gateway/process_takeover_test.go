@@ -257,6 +257,82 @@ func takeoverRestoreBinary(t *testing.T, eventType, session, transfer, binding, 
 	return binary, args
 }
 
+func TestReplaceOrdinarySessionRestoresPinAfterSynchronousSpawnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, session, previous string
+	}{
+		{name: "resume", session: "session-2", previous: "session-1"},
+		{name: "new session", previous: "session-1"},
+		{name: "new session without a pin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &config.Config{ChordPath: filepath.Join(dir, "missing-binary"), Workspaces: []config.Workspace{{ID: "test", Path: dir}}}
+			m := newTestChordManager(cfg)
+			m.pins = newSessionPinStore(t.TempDir())
+			key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+			if tc.previous != "" {
+				if err := m.pins.Set(key, tc.previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, previous, err := m.replaceOrdinarySession(key, tc.session)
+			if err == nil || p != nil || !strings.Contains(err.Error(), "missing-binary") {
+				t.Fatalf("spawn failure = (%v, %q, %v), want missing binary", p, previous, err)
+			}
+			if previous != tc.previous || m.pins.Get(key) != tc.previous || m.GetProcessForKey(key) != nil {
+				t.Fatalf("failed change previous=%q pin=%q process=%v, want pin=%q", previous, m.pins.Get(key), m.GetProcessForKey(key), tc.previous)
+			}
+		})
+	}
+}
+
+func TestReplaceOrdinarySessionReportsPinRollbackWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{ChordPath: filepath.Join(dir, "missing-binary"), Workspaces: []config.Workspace{{ID: "test", Path: dir}}}
+	m := newTestChordManager(cfg)
+	m.pins = newSessionPinStore(t.TempDir())
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	if err := m.pins.Set(key, "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	rollbackErr := errors.New("pin disk unavailable")
+	writes := 0
+	original := m.pins.writer
+	m.pins.writer = func(path string, data []byte, perm os.FileMode) error {
+		writes++
+		if writes > 1 {
+			return rollbackErr
+		}
+		return original(path, data, perm)
+	}
+	p, previous, err := m.replaceOrdinarySession(key, "session-2")
+	if p != nil || previous != "session-1" || err == nil || !strings.Contains(err.Error(), "missing-binary") || !errors.Is(err, rollbackErr) {
+		t.Fatalf("rollback failure = (%v, %q, %v), want spawn and rollback errors", p, previous, err)
+	}
+	if writes != 2 || m.pins.Get(key) != "session-2" {
+		t.Fatalf("writes=%d pin=%q", writes, m.pins.Get(key))
+	}
+}
+
+func TestSessionPinRollbackPreservesNewerPin(t *testing.T) {
+	m := newTestChordManager(testConfig())
+	m.pins = newSessionPinStore(t.TempDir())
+	key := (processKey{workspaceID: "test", imType: "wechat", chatID: "chat"}).String()
+	if err := m.pins.Set(key, "session-newer"); err != nil {
+		t.Fatal(err)
+	}
+	m.pins.writer = func(string, []byte, os.FileMode) error {
+		return errors.New("unexpected rollback write")
+	}
+	if err := m.rollbackSessionPin(key, "session-attempted", "session-previous"); err != nil {
+		t.Fatalf("newer pin triggered rollback: %v", err)
+	}
+	if got := m.pins.Get(key); got != "session-newer" {
+		t.Fatalf("pin=%q, want newer session", got)
+	}
+}
+
 func TestOrdinaryBindingWorksWithoutTakeoverConfirmation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake headless uses a POSIX shell")

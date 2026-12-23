@@ -530,7 +530,7 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 		r.enqueueIngressReply(msg, "Session loaded; binding reopened.")
 		return DispatchResult{"completed", ""}
 	}
-	p, err = r.mgr.replaceOrdinarySession(key, cmd.SessionID)
+	p, previous, err := r.mgr.replaceOrdinarySession(key, cmd.SessionID)
 	if err != nil || p == nil {
 		if settle.call() != nil {
 			return DispatchResult{"unknown", "route_change_incomplete"}
@@ -544,6 +544,18 @@ func (r *NotificationRouter) dispatchIngressSession(ctx context.Context, msg im.
 	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	identity, err := r.waitIngressReadyPin(wait, key, p, cmd.SessionID)
+	if errors.Is(err, errSessionStartFailed) {
+		// Chord refused the session before it was ready, so the change
+		// certainly did not happen. Hand the binding back to its previous
+		// session before the route settles on the current pin.
+		reason := p.sessionStartFailureReason(wait)
+		log.Warnf("session change failed to start key=%s cmd=%s reason=%s", key, cmd.Type, reason)
+		r.mgr.discardFailedSessionChange(key, p, cmd.SessionID, previous)
+		if settle.call() != nil {
+			return DispatchResult{"unknown", "route_change_incomplete"}
+		}
+		return DispatchResult{"rejected", reason}
+	}
 	if err != nil {
 		return DispatchResult{"unknown", "session_change_unconfirmed"}
 	}
@@ -590,6 +602,9 @@ func (r *NotificationRouter) waitIngressReadyPin(ctx context.Context, key string
 		identity := p.InputReceiptIdentity()
 		if identity.SessionID != "" && identity.RuntimeID != "" && (expected == "" || identity.SessionID == expected) && r.mgr.pins != nil && r.mgr.pins.Get(pinKeyForBinding(key)) == identity.SessionID {
 			return identity, nil
+		}
+		if p.exitedOnItsOwn() {
+			return identity, errSessionStartFailed
 		}
 		select {
 		case <-ctx.Done():

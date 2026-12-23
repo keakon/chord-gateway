@@ -171,6 +171,12 @@ chord_path: ~/go/bin/chord
 - `session_change_busy` —— 仍有任务在运行。
 - `session_transferred` —— 转移保护生效中。
 - `undelivered_inputs` —— 已恢复或排队输入尚未解决。
+- `session_not_found` —— Chord 在当前工作区找不到该会话 ID，或会话没有消息。
+- `session_in_use` —— 其他 Chord 进程已打开该会话；在那里关闭，或等待接管源端释放。
+- `session_resume_failed` —— Chord 拒绝了保存的环境，例如工作目录、附件或角色缺失。
+- `session_start_failed` —— Chord 在会话就绪前退出；查看 gateway 日志。
+
+以上四种启动失败都会让绑定保留原会话。
 
 刚启动或升级后出现的 `control_target_expired` 拒绝属于过期控制快照：该保护已收窄，仍在启动中（尚无 runtime 身份）的进程不再触发。若持续出现，请查看 `/status`、重启并在 gateway 日志中检查被丢弃的 readiness 事件。
 

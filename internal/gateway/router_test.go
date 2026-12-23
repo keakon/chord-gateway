@@ -508,7 +508,7 @@ func TestHandleResumePinsSessionAndStartsWithResumeArgs(t *testing.T) {
 	}
 }
 
-func TestHandleResumeFailureClearsPinAndReports(t *testing.T) {
+func TestHandleResumeFailureRestoresPinAndReports(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args.txt")
 	fakeChord := filepath.Join(dir, "fake-chord.sh")
@@ -529,9 +529,9 @@ func TestHandleResumeFailureClearsPinAndReports(t *testing.T) {
 	r.handleResume(ws, "chat-1", "missing-session", "wechat")
 
 	if got := mgr.pins.Get(key); got != "" {
-		t.Fatalf("pin = %q, want cleared", got)
+		t.Fatalf("pin = %q, want the previous empty pin", got)
 	}
-	if got := sender.lastMessage().text; got != "❌ Failed to resume session missing-session. It may not exist or may be busy." {
+	if got := sender.lastMessage().text; got != "❌ Chord could not start session missing-session. Check the gateway log on the host. The binding keeps its previous session." {
 		t.Fatalf("message = %q", got)
 	}
 	if got := mgr.GetProcessForKey(key); got != nil {

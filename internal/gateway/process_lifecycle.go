@@ -78,6 +78,72 @@ func (p *ChordProcess) TerminateGroup(grace time.Duration) {
 	})
 }
 
+// errSessionStartFailed marks a process that exited on its own before its
+// session was ready: a confirmed failure, not an unknown outcome.
+var errSessionStartFailed = errors.New("chord exited before the session was ready")
+
+// exitedOnItsOwn reports a disconnected process that the gateway did not stop.
+func (p *ChordProcess) exitedOnItsOwn() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return (p.exited || p.stdin == nil && p.cmd != nil) && !p.stoppedByGateway
+}
+
+// waitSessionStarted waits until p reports the expected session, or reports
+// errSessionStartFailed once it exits before doing so.
+func (p *ChordProcess) waitSessionStarted(ctx context.Context, expected string) error {
+	if p.readySignal != nil {
+		select {
+		case <-p.readySignal:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if p.exitedOnItsOwn() {
+			return errSessionStartFailed
+		}
+		if session := strings.TrimSpace(p.State().SessionID); session != "" && session == strings.TrimSpace(expected) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// sessionStartFailureReason classifies Chord's startup error after the process
+// exited. Raw stderr can carry host paths and process details, so only the
+// category reaches IM; an unrecognized error keeps the generic category.
+func (p *ChordProcess) sessionStartFailureReason(ctx context.Context) string {
+	if p.waitDone != nil {
+		select {
+		case <-p.waitDone:
+		case <-ctx.Done():
+		}
+	}
+	p.mu.RLock()
+	buf := p.stderr
+	p.mu.RUnlock()
+	text := ""
+	if buf != nil {
+		text = buf.String()
+	}
+	switch {
+	case strings.Contains(text, "is already open in another Chord process"):
+		return "session_in_use"
+	case strings.Contains(text, "not found or has no messages"):
+		return "session_not_found"
+	case strings.Contains(text, "restore_failed"):
+		return "session_resume_failed"
+	}
+	return "session_start_failed"
+}
+
 // handleExit cleans up when the chord process exits.
 func (p *ChordProcess) handleExit() {
 	p.mu.Lock()

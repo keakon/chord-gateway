@@ -168,7 +168,7 @@ func TestSessionReplacementRefreshesBeforeChangingPin(t *testing.T) {
 			if err := m.pins.Set(key, "session"); err != nil {
 				t.Fatal(err)
 			}
-			_, err := m.replaceOrdinarySession(key, "replacement")
+			_, _, err := m.replaceOrdinarySession(key, "replacement")
 			if got := <-commands; got != "status" {
 				t.Fatalf("first command: %s", got)
 			}

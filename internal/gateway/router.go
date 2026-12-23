@@ -378,7 +378,7 @@ func (r *NotificationRouter) respawnSession(ws *config.Workspace, chatID, imType
 		r.sendTextForIM(imType, chatID, "⚠️ The process is busy. Send /cancel before changing the session.")
 		return
 	}
-	proc, err := r.mgr.replaceOrdinarySession(key, sessionID)
+	proc, previous, err := r.mgr.replaceOrdinarySession(key, sessionID)
 	if errors.Is(err, errUnresolvedInputs) || errors.Is(err, errInputStatusUnknown) {
 		r.sendTextForKey(key, chatID, err.Error())
 		return
@@ -398,10 +398,16 @@ func (r *NotificationRouter) respawnSession(ws *config.Workspace, chatID, imType
 		return
 	}
 	if isResume {
-		if !r.resumeProcessAvailable(proc, sessionID) {
-			r.mgr.discardFailedResume(key, proc, sessionID)
-			log.Warnf("resume session failed after spawn key=%v session_id=%v", key, sessionID)
-			r.sendTextForIM(imType, chatID, fmt.Sprintf("❌ Failed to resume session %s. It may not exist or may be busy.", sessionID))
+		wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := proc.waitSessionStarted(wait, sessionID); err != nil {
+			reason := "session_start_failed"
+			if errors.Is(err, errSessionStartFailed) {
+				reason = proc.sessionStartFailureReason(wait)
+			}
+			r.mgr.discardFailedSessionChange(key, proc, sessionID, previous)
+			log.Warnf("resume session failed after spawn key=%v session_id=%v reason=%v error=%v", key, sessionID, reason, err)
+			r.sendTextForIM(imType, chatID, "❌ "+sessionChangeFailureText(reason, sessionID))
 			return
 		}
 		r.sendTextForIM(imType, chatID, fmt.Sprintf("🔄 Resuming session %s", sessionID))
@@ -410,21 +416,22 @@ func (r *NotificationRouter) respawnSession(ws *config.Workspace, chatID, imType
 	}
 }
 
-func (r *NotificationRouter) resumeProcessAvailable(proc *ChordProcess, sessionID string) bool {
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if proc == nil || !proc.Alive() {
-			return false
-		}
-		state := proc.State()
-		if strings.TrimSpace(state.SessionID) == strings.TrimSpace(sessionID) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
+// sessionChangeFailureText explains a session change that Chord refused to
+// start. The binding keeps its previous session in every case.
+func sessionChangeFailureText(reason, sessionID string) string {
+	subject := "the requested session"
+	if sessionID != "" {
+		subject = "session " + sessionID
 	}
+	switch reason {
+	case "session_not_found":
+		return "Could not resume " + subject + ": it was not found in this workspace or has no messages. The binding keeps its previous session."
+	case "session_in_use":
+		return "Could not resume " + subject + ": another Chord process has it open. Close it there, or wait until a takeover source releases it, then retry. The binding keeps its previous session."
+	case "session_resume_failed":
+		return "Could not restore " + subject + ": Chord rejected its saved environment, such as a missing working directory, attachment or role. Fix that on the host and retry. The binding keeps its previous session."
+	}
+	return "Chord could not start " + subject + ". Check the gateway log on the host. The binding keeps its previous session."
 }
 
 // handleTodos shows the current todo list.

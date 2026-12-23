@@ -143,6 +143,15 @@ func (r *NotificationRouter) enqueueIngressDispatchDiagnostic(msg im.IncomingMes
 	if result.Reason == "session_transferred" {
 		text = "The session was transferred elsewhere. Check " + r.ingressCommandHint(msg, "/takeover status") + " for the transfer outcome before changing the session."
 	}
+	switch result.Reason {
+	case "session_not_found", "session_in_use", "session_resume_failed", "session_start_failed", "session_change_failed":
+		cmd := parseIMCommand(msg.Text)
+		session := ""
+		if cmd.Type == "resume" {
+			session = cmd.SessionID
+		}
+		text = sessionChangeFailureText(result.Reason, session)
+	}
 	if result.Reason == "undelivered_inputs" {
 		text = "Request was not applied: undelivered inputs. Check " + r.ingressCommandHint(msg, "/status") + " and resolve pending input before changing the session; do not resend blindly."
 	}

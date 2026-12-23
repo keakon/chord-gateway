@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -462,4 +464,32 @@ func TestIncomingTakeoverDoesNotHoldLifecycleLocksDuringIMSend(t *testing.T) {
 		t.Fatal("fixture IM send unexpectedly completed")
 	default:
 	}
+}
+
+func TestConsoleResumeStartFailureRestoresPreviousSession(t *testing.T) {
+	cfg := testConfig()
+	cfg.Workspaces[0].Path = t.TempDir()
+	path := filepath.Join(t.TempDir(), "failing-chord.sh")
+	script := "#!/bin/sh\nprintf '%s\\n' 'Error: session missing not found or has no messages in the current project' >&2\nexit 1\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ChordPath = path
+	m := newTestChordManager(cfg)
+	m.transfers = newSessionTransferStore(t.TempDir())
+	m.pins = newSessionPinStore(t.TempDir())
+	defer m.StopAll(time.Second)
+	key := (processKey{workspaceID: "test", imType: "console", chatID: "console"}).String()
+	if err := m.pins.Set(pinKeyForBinding(key), "previous"); err != nil {
+		t.Fatal(err)
+	}
+	r := NewNotificationRouter(m)
+	adapter := &stubIMAdapter{typ: "console"}
+	r.SetAdapter(adapter)
+	started := time.Now()
+	r.HandleIncomingMessage(im.IncomingMessage{IMType: "console", ChatID: "console", Text: "/resume missing"})
+	if time.Since(started) > 10*time.Second || m.pins.Get(pinKeyForBinding(key)) != "previous" || m.GetProcessForKey(key) != nil {
+		t.Fatalf("failed resume kept pin=%q process=%v after %v", m.pins.Get(pinKeyForBinding(key)), m.GetProcessForKey(key), time.Since(started))
+	}
+	requireContains(t, adapter.lastMessage().text, "was not found")
 }

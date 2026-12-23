@@ -59,7 +59,7 @@ Telegram 使用下划线形式的 `/question_interact`、`/question_withdraw` �
 | `!<command>` / `！<command>` | 通过绑定工作区向 Chord 发送 `local_shell` 命令，并回传 Chord 返回的 stdout/stderr 结果 |
 | `/todos` | 查看当前 todo 列表 |
 | `/new` | 优先交给当前 Chord 进程启动新 session；如果没有可用进程，则清除当前 session pin 并启动新的 Chord 进程 |
-| `/resume <id>` | 恢复并 pin 指定 session；如果恢复失败，会清除该 pin 并提示用户 |
+| `/resume <id>` | 恢复并 pin 指定 session；Chord 无法打开时，绑定保留原会话，回复会说明原因（不存在、已被其他 Chord 进程打开，或保存的环境被 Chord 拒绝） |
 | `/takeover <id> [--timeout <duration>]` | 将运行中的 TUI 会话接管到当前聊天，接续正在执行的 agent |
 | `/takeover status` | 查询当前绑定的移交状态，不发起新的接管 |
 | `/models [模型池]` | 查看当前模型池，或切换到指定模型池 |

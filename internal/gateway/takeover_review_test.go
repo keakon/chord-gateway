@@ -114,7 +114,7 @@ func TestOrdinaryReplacementCannotStopDrainingSource(t *testing.T) {
 	if err := m.transfers.update(p.key, &record, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err := m.replaceOrdinarySession(p.key, "")
+	_, _, err := m.replaceOrdinarySession(p.key, "")
 	if !errors.Is(err, ErrSessionTransferred) || p.stoppedByGateway {
 		t.Fatalf("replacement stopped transferring source: %v", err)
 	}

@@ -171,6 +171,12 @@ On WeChat and Feishu, if a pinned session is missing, busy or cannot be restored
 - `session_change_busy` — a turn is still running.
 - `session_transferred` — a transfer guard is active.
 - `undelivered_inputs` — restored or queued inputs are unresolved.
+- `session_not_found` — Chord found no session with that ID in this workspace, or it has no messages.
+- `session_in_use` — another Chord process has the session open; close it there or wait for a takeover source to release it.
+- `session_resume_failed` — Chord rejected the saved environment, such as a missing working directory, attachment or role.
+- `session_start_failed` — Chord exited before the session was ready; check the gateway log.
+
+In all four start failures the binding keeps its previous session.
 
 A `control_target_expired` refusal right after startup or upgrade is a stale control snapshot: the gateway narrowed this guard so a process that is still starting (no runtime identity yet) no longer trips it. If it persists, check `/status`, restart, and inspect the gateway log for dropped readiness events.
 
