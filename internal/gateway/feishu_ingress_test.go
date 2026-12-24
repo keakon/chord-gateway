@@ -66,6 +66,46 @@ func TestFeishuIngressNamespacesDeliveryAndSourceEvidence(t *testing.T) {
 
 func timeToMillis(value time.Time) string { return strconv.FormatInt(value.UnixMilli(), 10) }
 
+// Feishu card.action.trigger sends header.create_time in microseconds, while
+// im.message.receive_v1 uses milliseconds. Both must land inside the ingress
+// store's source-time window so card buttons can be accepted.
+func TestFeishuCardCallbackMicrosecondCreateTime(t *testing.T) {
+	a := testFeishuAdapter(t, &config.FeishuConfig{AppID: "app", Owner: &config.OwnerIdentity{AccountID: "app", UserID: "owner"}})
+	card := makeFeishuCardActionEvent("owner", "chat", "request", "allow")
+	now := time.Now().Truncate(time.Millisecond)
+	card.EventV2Base.Header.CreateTime = strconv.FormatInt(now.UnixMicro(), 10)
+	future, immediate, err := a.SubmitCardActionEvent(t.Context(), card, "delivery")
+	if err != nil || immediate != nil || future == nil {
+		t.Fatal(immediate, err)
+	}
+	result := im.WaitIngressNormalization(t.Context(), future)
+	if result.Disposition != im.ReceiveAccepted {
+		t.Fatal(result)
+	}
+	raw, _ := feishuTestReceivers.Load(a)
+	receiver := raw.(*testFeishuReceiver)
+	receiver.mu.Lock()
+	envelopes := append([]im.IngressEnvelope(nil), receiver.envelopes...)
+	receiver.mu.Unlock()
+	if len(envelopes) != 1 || !envelopes[0].SourceTime.Equal(now) {
+		t.Fatalf("source time=%+v want=%v", envelopes, now)
+	}
+	rec := IngressRecord{
+		Platform:   "feishu",
+		AccountID:  "app",
+		ChatID:     "chat",
+		SenderID:   "owner",
+		BusinessID: envelopes[0].Message.MessageID,
+		Kind:       "control",
+		State:      im.IngressReceived,
+		SourceTime: envelopes[0].SourceTime,
+		ReceivedAt: envelopes[0].ReceivedAt,
+	}
+	if accepted := NewIngressStore().AcceptRecord(t.Context(), rec, nil); accepted.Disposition != im.ReceiveAccepted {
+		t.Fatal(accepted)
+	}
+}
+
 func TestFeishuCardMissingChatTypeKeepsAuthorizationStrict(t *testing.T) {
 	a := testFeishuAdapter(t, &config.FeishuConfig{AppID: "app", Owner: &config.OwnerIdentity{AccountID: "app", UserID: "owner"}, ChatBindings: map[string]string{"chat": "test"}})
 	r := a.HostForTest().(*NotificationRouter)
@@ -159,6 +199,12 @@ func TestFeishuSourceTimeAndProtocolIgnore(t *testing.T) {
 	for _, raw := range []string{"", "broken", "0", "-1"} {
 		if !feishu.SourceTimeForTest(raw).IsZero() {
 			t.Fatal("invented time", raw)
+		}
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	for _, raw := range []string{timeToMillis(now), strconv.FormatInt(now.UnixMicro(), 10)} {
+		if got := feishu.SourceTimeForTest(raw); !got.Equal(now) {
+			t.Fatalf("source time raw=%s got=%v want=%v", raw, got, now)
 		}
 	}
 	a := testFeishuAdapter(t, &config.FeishuConfig{AppID: "app", Owner: &config.OwnerIdentity{AccountID: "app", UserID: "owner"}})

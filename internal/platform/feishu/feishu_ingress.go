@@ -160,12 +160,24 @@ func feishuHeaderTime(base *larkevent.EventV2Base) time.Time {
 	}
 	return feishuSourceTime(base.Header.CreateTime)
 }
+
+// feishuMicrosThreshold separates microsecond timestamps from millisecond ones:
+// 1e14 is year 5138 as milliseconds and year 1973 as microseconds, so any
+// plausible Feishu timestamp falls unambiguously on one side. Feishu's
+// card.action.trigger header.create_time is in microseconds, while
+// im.message.receive_v1's message.create_time and event header are in
+// milliseconds. Normalizing both here keeps all Feishu ingress on one time path.
+const feishuMicrosThreshold int64 = 1e14
+
 func feishuSourceTime(value string) time.Time {
-	millis, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || millis <= 0 {
+	stamp, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || stamp <= 0 {
 		return time.Time{}
 	}
-	return time.UnixMilli(millis)
+	if stamp >= feishuMicrosThreshold {
+		return time.UnixMicro(stamp)
+	}
+	return time.UnixMilli(stamp)
 }
 func feishuChatKind(value string) string {
 	switch value {
