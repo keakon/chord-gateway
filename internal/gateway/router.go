@@ -35,15 +35,17 @@ type NotificationRouter struct {
 	questionReceiptMu sync.Mutex // serializes durable Question receipt settlement
 
 	// Per-binding chatID tracking: key -> chatID.
-	lastKeyChatID       map[string]string
-	reminders           map[string]*time.Timer
-	expiredPending      map[string]expiredPendingState
-	shownQuestions      map[string]map[string]bool
-	deliveredPrompts    map[string]deliveredPrompt
-	questionOperations  map[string]pendingQuestionOperation
-	cardHandles         map[string]cardHandleEntry
-	transferNotices     map[string]transferNotice
-	takeoverRouteOwners map[string]takeoverRouteOwner
+	lastKeyChatID                map[string]string
+	reminders                    map[string]*time.Timer
+	expiredPending               map[string]expiredPendingState
+	shownQuestions               map[string]map[string]bool
+	deliveredPrompts             map[string]deliveredPrompt
+	visibleCompletions           map[string]visibleCompletion
+	visibleCompletionGenerations map[string]uint64
+	questionOperations           map[string]pendingQuestionOperation
+	cardHandles                  map[string]cardHandleEntry
+	transferNotices              map[string]transferNotice
+	takeoverRouteOwners          map[string]takeoverRouteOwner
 	// takeoverFollowers records the transfers an observer currently follows,
 	// keyed by binding and transfer ID.
 	takeoverFollowers map[string]struct{}
@@ -76,14 +78,16 @@ type expiredPendingState struct {
 // The router reads the active config from mgr (single source of truth).
 func NewNotificationRouter(mgr *ChordManager) *NotificationRouter {
 	r := &NotificationRouter{
-		mgr:             mgr,
-		lastKeyChatID:   make(map[string]string),
-		reminders:       make(map[string]*time.Timer),
-		expiredPending:  make(map[string]expiredPendingState),
-		cardHandles:     make(map[string]cardHandleEntry),
-		transferNotices: make(map[string]transferNotice),
-		outbound:        newOutboundDispatcher(),
-		followStop:      make(chan struct{}),
+		mgr:                          mgr,
+		lastKeyChatID:                make(map[string]string),
+		reminders:                    make(map[string]*time.Timer),
+		expiredPending:               make(map[string]expiredPendingState),
+		cardHandles:                  make(map[string]cardHandleEntry),
+		visibleCompletions:           make(map[string]visibleCompletion),
+		visibleCompletionGenerations: make(map[string]uint64),
+		transferNotices:              make(map[string]transferNotice),
+		outbound:                     newOutboundDispatcher(),
+		followStop:                   make(chan struct{}),
 	}
 	if mgr != nil {
 		mgr.SetOnEvent(r.HandleChordEvent)
@@ -544,6 +548,7 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 
 	target, targetOK := r.targetForKey(key)
 	if !targetOK {
+		r.clearVisibleCompletion(key)
 		return
 	}
 	sendCtx := context.Background()
@@ -555,6 +560,12 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 		if p == nil || p.BindingInstanceID() != state.BindingInstanceID {
 			return
 		}
+	}
+	completionGeneration := uint64(0)
+	if eventType == "activity" {
+		completionGeneration = r.advanceVisibleCompletionGeneration(key)
+	} else if isVisibleCompletionEvent(eventType, state) {
+		completionGeneration = r.visibleCompletionGeneration(key)
 	}
 	if eventType == "confirm_resolved" && target.Identity.Platform == "feishu" && state.LastConfirmResolved != nil &&
 		(state.LastConfirmResolved.Outcome == ConfirmOutcomeTimeout || state.LastConfirmResolved.Outcome == ConfirmOutcomeCancelled) {
@@ -570,6 +581,10 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 		}
 		r.mu.Lock()
 		delete(r.shownQuestions, key)
+		delete(r.visibleCompletions, key)
+		if generation, ok := r.visibleCompletionGenerations[key]; ok {
+			r.visibleCompletionGenerations[key] = generation + 1
+		}
 		if eventType == "session_switched" {
 			delete(r.queueViews, key)
 		}
@@ -668,6 +683,11 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 		if !state.Busy && (eventType == "idle" || eventType == "idle_timeout" || eventType == "exit") {
 			r.stopReminder(key)
 		}
+		if eventType == "idle" {
+			// Nothing to suppress: drop recorded and still-queued completions
+			// so they cannot match a later idle.
+			r.advanceVisibleCompletionGeneration(key)
+		}
 		return
 	}
 	if !willSend {
@@ -684,7 +704,12 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 				return
 			}
 		}
-		r.deliverChordEvent(target, eventType, state, msg)
+		if eventType == "idle" && r.consumeVisibleCompletion(key, state) {
+			r.stopReminder(key)
+			log.Debugf("[%v] gateway suppressed idle notification after visible completion output", logCtx)
+			return
+		}
+		r.deliverChordEvent(target, eventType, state, completionGeneration, msg)
 	}
 	if r.outbound != nil {
 		// Cap the wait for queue capacity: this runs on the chord stdout
@@ -710,7 +735,7 @@ func (r *NotificationRouter) HandleChordEvent(key, eventType string, state Contr
 	task()
 }
 
-func (r *NotificationRouter) deliverChordEvent(target im.DeliveryTarget, eventType string, state ControlState, msg string) {
+func (r *NotificationRouter) deliverChordEvent(target im.DeliveryTarget, eventType string, state ControlState, completionGeneration uint64, msg string) {
 	key, imType := target.ProcessKey, target.Identity.Platform
 	if eventType == "notification" && r.duplicatePromptNotification(key, state) {
 		return
@@ -718,6 +743,7 @@ func (r *NotificationRouter) deliverChordEvent(target im.DeliveryTarget, eventTy
 	delivered := false
 	questionID := ""
 	defer func() {
+		r.recordVisibleCompletion(key, eventType, state, completionGeneration, delivered)
 		if delivered {
 			r.recordDeliveredPrompt(key, eventType, state)
 		}

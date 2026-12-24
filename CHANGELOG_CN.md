@@ -30,6 +30,7 @@
 
 ### 修复
 
+- assistant 最终回复、Done 完成报告或 SubAgent 完成报告成功发送后，正常完成回合紧随其后的通用「Ready for input」不再作为第二条聊天通知发送；完成消息发送失败或结果未知时仍保留该提醒作为兜底，后台任务或本地 shell 命令仍在运行时也继续显示。被抑制提醒的 turn 不再显示 turn 摘要（时长、工具调用数、重试次数）。
 - 飞书交互卡片按钮（审批的 Allow/Deny、问题作答、角色菜单）现在可以正常提交。飞书 `card.action.trigger` 的 `header.create_time` 使用微秒，而消息事件使用毫秒；网关此前一律按毫秒解析，导致真实卡片回调被算成几万年后的时间，触发 `source_time_out_of_range` 拒绝，并弹出 `This interaction could not be accepted. Check /status for the current request.`。现在会在入站时间窗校验前统一按量级归一飞书时间戳。
 - 接管目标激活后，如果路由发布失败，网关现在会继续重试，直到聊天可以重新接收消息；对应的 `/takeover` 请求会在发布成功后才结束。恢复超时沿用原等待期限，超时提示只发送一次。
 - 在已运行目标会话的聊天中重复执行 `/takeover <session-id>`，现在会提示无需移交；如果第一次移交恰好在重复请求检查期间完成，也会返回相同提示。其他聊天中运行的会话仍会被拒绝。

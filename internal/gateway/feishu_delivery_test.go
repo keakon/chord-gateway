@@ -123,7 +123,7 @@ func TestFeishuRejectedCardUsesTextFallback(t *testing.T) {
 				r.showRoleMenu("sample-chat", key, "first", []RoleInfo{{Name: "first"}, {Name: "second"}}, im.IncomingMessage{IMType: "feishu"})
 			} else {
 				target, _ := r.targetForKey(key)
-				r.deliverChordEvent(target, event, state, "original prompt")
+				r.deliverChordEvent(target, event, state, 0, "original prompt")
 			}
 			if len(types) != 2 || types[0] != "interactive" || types[1] != "text" {
 				t.Fatalf("rejected card did not use the text fallback: %v", types)
@@ -212,7 +212,7 @@ func TestFeishuRouterCardFailureNeverReplaysPrompt(t *testing.T) {
 					r.showRoleMenu("sample-chat", key, "first", []RoleInfo{{Name: "first"}, {Name: "second"}}, im.IncomingMessage{IMType: "feishu"})
 				} else {
 					target, _ := r.targetForKey(key)
-					r.deliverChordEvent(target, event, state, "original prompt")
+					r.deliverChordEvent(target, event, state, 0, "original prompt")
 				}
 				wantRequests := 2
 				if outcome == "fallback_unknown" {
@@ -274,7 +274,7 @@ func TestFeishuStaleEventCannotSendOrUpdateCard(t *testing.T) {
 			if event == "uncertain_notice" {
 				r.reportFeishuCardFailure(target, im.ErrDeliveryOutcomeUnknown)
 			} else {
-				r.deliverChordEvent(target, event, state, "old prompt")
+				r.deliverChordEvent(target, event, state, 0, "old prompt")
 			}
 			if requests.Load() != 0 {
 				t.Fatalf("stale event made %d HTTP requests", requests.Load())

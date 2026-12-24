@@ -125,7 +125,9 @@ SubAgent 的 `assistant_message` 会标注 agent 类型（缺失时使用 agent 
 
 `notification` 是用户提醒的标准事件，覆盖 blocked 错误、完全停止后的完成通知，以及本身没有提示的提醒（loop 退出决策、notify 协议纠正，Chord 统一用 `user_input_required` 作为 reason）。只有确认提示已成功投递后，对应请求的已识别伴随 `user_input_required` 提醒才会被去重。即使缓存仍保留旧确认，无关告警也会照常送达。持久化问题没有伴随的重复提醒，因此未回答的问题不会屏蔽此类通知。
 
-`idle` 和 `status_response` 的 `running_jobs` 表示仍在运行、结束时会通知当前会话的后台任务数。数量不为零时，空闲提醒和 `/status` 都会展示，gateway 也不会因空闲超时回收该进程。完成通知会唤醒 agent，随后一轮工作的 `idle` 会更新计数。服务或监听任务可能长期运行。停止时不发完成通知的任务从发起停止起就不再计入：工具触发的停止会在当前工作下一次 `idle` 时体现，`session_switched` 则会清除 gateway 缓存的上一会话计数。若 gateway 在该 `idle` 前跟踪过一个 turn，`✅ Chord: Ready for input`（或后台任务变体）会附带该 turn 的紧凑摘要：时长、主 agent 与 SubAgent 报告的工具调用数、以及观察到的重试次数；没有可量化工作的 turn 保持原有简短确认。
+`idle` 和 `status_response` 的 `running_jobs` 表示仍在运行、结束时会通知当前会话的后台任务数。数量不为零时，空闲提醒和 `/status` 都会展示，gateway 也不会因空闲超时回收该进程。完成通知会唤醒 agent，随后一轮工作的 `idle` 会更新计数。服务或监听任务可能长期运行。停止时不发完成通知的任务从发起停止起就不再计入：工具触发的停止会在当前工作下一次 `idle` 时体现，`session_switched` 则会清除 gateway 缓存的上一会话计数。若 `assistant_message`、Done 完成报告或 SubAgent 完成报告已在同一 binding/session 成功送达，gateway 会抑制紧随其后的通用 `idle` 聊天消息，避免把同一个完成过程通知两次；若该完成消息发送失败或结果未知，`idle` 仍会作为兜底发送。没有已送达完成输出时，`✅ Chord: Ready for input`（或后台任务变体）会附带刚结束 turn 的紧凑摘要：时长、主 agent 与 SubAgent 报告的工具调用数、以及观察到的重试次数；没有可量化工作的 turn 保持原有简短确认。
+
+只有 turn 正常完成、没有仍在运行的后台任务或本地 shell 命令、且无需报告过期确认时才会抑制该提醒。带工具调用的 assistant 消息不算最终输出；`idle` 前如果又开始新活动，也会取消抑制。
 
 若 agent 空闲时还有本地 shell 命令未返回，完成通知也会显示 `local shell commands still running: N`，并继续 shell 提醒。
 

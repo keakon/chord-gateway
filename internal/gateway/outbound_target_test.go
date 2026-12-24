@@ -91,7 +91,7 @@ func TestOldEventCannotAcquireReplacementRuntime(t *testing.T) {
 			r.mgr.procs[key] = &ChordProcess{bindingInstanceID: "new"}
 			r.mgr.mu.Unlock()
 			state := ControlState{BindingInstanceID: "old", PendingConfirm: &ConfirmPayload{RequestID: "confirm-old"}, Questions: map[string]*QuestionPayload{"question-old": {RequestID: "question-old", Question: "Choose", Options: []string{"A"}}}}
-			r.deliverChordEvent(target, event, state, "old prompt")
+			r.deliverChordEvent(target, event, state, 0, "old prompt")
 			adapter.mu.Lock()
 			defer adapter.mu.Unlock()
 			if len(adapter.messages) != 0 {
