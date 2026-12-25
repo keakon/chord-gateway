@@ -31,7 +31,7 @@ make build
 该脚本安装两个钩子，按开销分层：
 
 - `.githooks/pre-commit` 对已暂存的 `.go` 文件执行 `goimports` 和 `gofmt`。它有意到此为止，让 `git commit`、`--amend` 和 rebase 步骤保持交互式速度。
-- `.githooks/pre-push` 运行 `make preflight`：格式化、模块整洁性、`go vet`、`staticcheck` 和带 `-short` 的测试，文档有改动时再加文档检查。`-short` 会跳过跨仓契约测试，否则它们会构建同级 `../chord` 工作树；需要时用 `make contract` 运行。覆盖率下限、`go test -race` 和 gopls 诊断交给 CI 的 `test`、`race`、`gopls` job，每个推送的提交都会跑。
+- `.githooks/pre-push` 运行 `make preflight`：格式化、模块整洁性、`go vet`、`staticcheck` 和带 `-short` 的测试，文档有改动时再加文档检查。`-short` 会跳过跨仓契约测试，否则它们会构建同级 `../chord` 工作树；需要时用 `make contract` 运行。覆盖率下限、`go test -race` 和 gopls 诊断交给 CI 的 `test`、`race`、`gopls` job，每个改动不止文档的推送提交都会跑。一次推送新增的提交如果只改了 CI 忽略的路径（`*.md`、`*.mdx`、`docs/`、`website/`、`scripts/sync-docs.mjs`），hook 会跳过 `make preflight`，只运行 `make docs-check`。
 
 不想推送就执行同样命令时用 Makefile：
 
@@ -83,6 +83,10 @@ staticcheck -checks 'all,-ST1000' ./...
 ```bash
 make ci
 ```
+
+## 发布
+
+推送 `vX.Y.Z` tag 会构建发布包并创建 GitHub Release。发布 workflow 会复用该提交已成功的 push CI 结果，只有找不到时才自己跑 CI，所以先推 `main` 并等它的 CI 通过，再推 tag。Release 说明取自 `CHANGELOG.md` 中该版本的一节，后面附 GitHub 生成的对比链接；tag 对应的版本没有非空章节时，会在 CI 之前失败。
 
 ## PR 规范
 

@@ -31,7 +31,7 @@ Enable commit hooks once:
 This installs two hooks that split the quality gate by cost:
 
 - `.githooks/pre-commit` runs `goimports` and `gofmt` on staged `.go` files. It deliberately stops there so `git commit`, `--amend`, and rebase steps stay interactive.
-- `.githooks/pre-push` runs `make preflight`: formatting, module tidiness, `go vet`, `staticcheck` and the test suite with `-short`, plus the documentation checks when docs changed. `-short` skips the cross-repo contract tests, which would otherwise build the sibling `../chord` working tree; run them with `make contract`. The coverage floor, `go test -race` and gopls diagnostics are left to CI's `test`, `race` and `gopls` jobs, which run on every pushed commit.
+- `.githooks/pre-push` runs `make preflight`: formatting, module tidiness, `go vet`, `staticcheck` and the test suite with `-short`, plus the documentation checks when docs changed. `-short` skips the cross-repo contract tests, which would otherwise build the sibling `../chord` working tree; run them with `make contract`. The coverage floor, `go test -race` and gopls diagnostics are left to CI's `test`, `race` and `gopls` jobs, which run on every pushed commit that changes more than documentation. When every commit a push adds changes only paths that CI ignores (`*.md`, `*.mdx`, `docs/`, `website/`, `scripts/sync-docs.mjs`), the hook skips `make preflight` and runs only `make docs-check`.
 
 Use the Makefile for the same commands without pushing:
 
@@ -83,6 +83,10 @@ Run the gate before opening a PR:
 ```bash
 make ci
 ```
+
+## Releases
+
+Pushing a `vX.Y.Z` tag builds the release archives and publishes the GitHub Release. The release workflow reuses a successful push CI run for the tagged commit and runs CI itself only when none exists, so push `main` and wait for its CI before pushing the tag. The release notes are the tag's section of `CHANGELOG.md`, followed by GitHub's generated compare link; a tag without a non-empty section fails before CI runs.
 
 ## Pull Request Guidelines
 

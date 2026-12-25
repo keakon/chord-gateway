@@ -6,15 +6,91 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Create GitHub Release
+  resolve:
+    name: Resolve release commit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+      ci_verified: ${{ steps.ci.outputs.verified }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          git check-ref-format "refs/tags/${tag}"
+          sha="$(git rev-parse --verify --end-of-options "refs/tags/${tag}^{commit}")"
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+
+      # Fail before CI when the tagged commit has no CHANGELOG section for the tag.
+      - name: Check release notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: scripts/release_notes.sh "${RELEASE_TAG}" CHANGELOG.md > /dev/null
+
+      # A release commit normally reaches main before its tag, and the push
+      # CI run on main validates that exact SHA with the same ci.yml. Reuse
+      # a successful run instead of repeating it; anything else (no run yet,
+      # still running, failed, or an API error) falls back to running CI here.
+      - name: Find a successful CI run for the release commit
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          run_url=""
+          if run_url="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+                -f head_sha="${RELEASE_SHA}" -f event=push -f status=success -f per_page=1 \
+                --jq '.workflow_runs[0] | select(.head_sha == env.RELEASE_SHA and .conclusion == "success") | .html_url')"; then
+            :
+          else
+            echo "::warning::Could not query CI runs; running CI for ${RELEASE_SHA}"
+            run_url=""
+          fi
+          if [[ -n "$run_url" ]]; then
+            echo "CI already passed for ${RELEASE_SHA}: ${run_url}"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful CI run found for ${RELEASE_SHA}; running CI"
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  ci:
+    needs: resolve
+    if: ${{ needs.resolve.outputs.ci_verified != 'true' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
+  release:
+    name: Create GitHub Release
+    needs: [resolve, ci]
+    # `ci` is skipped when an earlier run already validated this commit.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
 
       - name: Setup Go
         uses: actions/setup-go@v6
@@ -24,10 +100,12 @@ jobs:
 
       - name: Build release assets
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
 
-          version="${GITHUB_REF_NAME}"
+          version="${RELEASE_TAG}"
           commit="$(git rev-parse --short HEAD)"
           build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           mkdir -p dist build
@@ -87,17 +165,25 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "${GITHUB_REF_NAME}" \
+          notes="${RUNNER_TEMP}/release-notes.md"
+          RELEASE_NOTES_LINK_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${RELEASE_TAG}" \
+            scripts/release_notes.sh "${RELEASE_TAG}" CHANGELOG.md > "${notes}"
+          # The CHANGELOG section comes first; --generate-notes appends the
+          # compare link and contributor list below it.
+          gh release create "${RELEASE_TAG}" dist/* \
+            --target "$(git rev-parse HEAD)" \
+            --title "${RELEASE_TAG}" \
+            --notes-file "${notes}" \
             --generate-notes
 
   homebrew:
-    needs: release
+    needs: [resolve, release]
     uses: ./.github/workflows/homebrew.yml
     with:
-      tag: ${{ github.ref_name }}
+      tag: ${{ needs.resolve.outputs.tag }}
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

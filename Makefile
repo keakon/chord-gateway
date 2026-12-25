@@ -168,13 +168,15 @@ docs-check:
 	python3 scripts/check-docs.py
 
 shell-syntax-check:
-	@for script in scripts/test_tmpdir.sh scripts/test_resource_scripts.sh scripts/check_build_matrix.sh scripts/install.sh scripts/test_install.sh; do \
+	@for script in scripts/test_tmpdir.sh scripts/test_resource_scripts.sh scripts/check_build_matrix.sh scripts/install.sh scripts/test_install.sh scripts/release_notes.sh scripts/test_release_notes.sh scripts/test_pre_push.sh .githooks/pre-push; do \
 		bash -n "$$script" || exit $$?; \
 	done
 
 resource-scripts-check: shell-syntax-check
 	bash scripts/test_resource_scripts.sh
 	bash scripts/test_install.sh
+	bash scripts/test_release_notes.sh
+	bash scripts/test_pre_push.sh
 
 docs-sync:
 	cd website && npm run sync
