@@ -31,7 +31,7 @@ make build
 该脚本安装两个钩子，按开销分层：
 
 - `.githooks/pre-commit` 对已暂存的 `.go` 文件执行 `goimports` 和 `gofmt`。它有意到此为止，让 `git commit`、`--amend` 和 rebase 步骤保持交互式速度。
-- `.githooks/pre-push` 运行 `make preflight`：格式化、模块整洁性、`go vet`、`staticcheck` 和带 `-short` 的测试，文档有改动时再加文档检查。`-short` 会跳过跨仓契约测试，否则它们会构建同级 `../chord` 工作树；需要时用 `make contract` 运行。覆盖率下限、`go test -race` 和 gopls 诊断交给 CI 的 `test`、`race`、`gopls` job，每个改动不止文档的推送提交都会跑。一次推送新增的提交如果只改了 CI 忽略的路径（`*.md`、`*.mdx`、`docs/`、`website/`、`scripts/sync-docs.mjs`），hook 会跳过 `make preflight`，只运行 `make docs-check`。
+- `.githooks/pre-push` 运行 `make preflight`：格式化、模块整洁性、`go vet`、`staticcheck` 和带 `-short` 的测试，文档有改动时再加文档检查。`-short` 会跳过跨仓契约测试，否则它们会构建同级 `../chord` 工作树；需要时用 `make contract` 运行。覆盖率下限、`go test -race` 和 gopls 诊断交给 CI 的 `test`、`race`、`gopls` job，每个改动不止文档的推送提交都会跑。hook 会检查这次推送新增的提交。没有新增提交时（例如给远端已有的提交打 tag）不跑任何检查。新增提交只改了文档（CI 忽略的路径），或者只改了 Go 门禁不读取的仓库工具（`.github/`、`.githooks/`，以及除 `scripts/test_tmpdir.sh` 外的辅助脚本）时，hook 会跳过 `make preflight`：文档改动运行 `make docs-check` 和 `make docs-go-check`，脚本或 hook 改动运行 `make resource-scripts-check`，workflow 改动在装有 `actionlint` 时运行它。Go 文件、`go.mod`、`Makefile` 和 `config.example.yaml` 仍走完整检查。
 
 不想推送就执行同样命令时用 Makefile：
 

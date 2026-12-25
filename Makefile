@@ -34,7 +34,7 @@ COVERAGE_FILE ?= coverage.out
 # Override to point at an existing checkout: CHORD_REPO=/path/to/chord make contract
 CHORD_REPO ?= ../chord
 
-.PHONY: help ci preflight build fmt fmt-check deps-check vuln-check go-tools-install test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-sync shell-syntax-check resource-scripts-check contract clean
+.PHONY: help ci preflight build fmt fmt-check deps-check vuln-check go-tools-install test test-fast test-cover race vet staticcheck gopls-install gopls-check quality docs-check docs-go-check docs-sync shell-syntax-check resource-scripts-check contract clean
 
 help:
 	@echo "preflight   pre-push checks: formatting, module tidiness, vet, staticcheck, short tests"
@@ -45,6 +45,7 @@ help:
 	@echo "fmt         apply goimports + gofmt"
 	@echo "quality     scripts/check-go-quality.sh (coverage + race + vet + staticcheck)"
 	@echo "docs-check  check documentation (requires npm ci --prefix website)"
+	@echo "docs-go-check  run the Go tests that read documentation files"
 	@echo "docs-sync   regenerate the website from docs/"
 
 # Same Go checks CI runs. Docs checks stay in .githooks/pre-push and
@@ -166,6 +167,11 @@ build-matrix:
 docs-check:
 	python3 -m unittest discover -s scripts -p 'test_check_docs.py'
 	python3 scripts/check-docs.py
+
+# Go tests that read documentation files. Documentation-only pushes skip Go CI,
+# so the pre-push hook and the docs workflow run these with the docs checks.
+docs-go-check:
+	$(GO) test ./internal/gateway -run '^TestDocumented' -count=1
 
 shell-syntax-check:
 	@for script in scripts/test_tmpdir.sh scripts/test_resource_scripts.sh scripts/check_build_matrix.sh scripts/install.sh scripts/test_install.sh scripts/release_notes.sh scripts/test_release_notes.sh scripts/test_pre_push.sh .githooks/pre-push; do \

@@ -4,7 +4,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 hook="$repo_root/.githooks/pre-push"
-for target in preflight docs-check; do
+for target in preflight docs-check docs-go-check resource-scripts-check; do
   grep -q "^${target}:" "$repo_root/Makefile" || {
     echo "Makefile has no ${target} target for the pre-push hook" >&2
     exit 1
@@ -62,9 +62,11 @@ run_hook() {
 }
 
 output=$(run_hook "refs/heads/main $docs_sha refs/heads/main $base_sha")
-[[ "$output" == *"only documentation changed"* ]] || fail "docs-only push did not skip the Go gates: $output"
+[[ "$output" == *"no Go-relevant changes"* ]] || fail "docs-only push did not skip the Go gates: $output"
 grep -qx "preflight" "$make_log" && fail "docs-only push ran preflight"
 grep -qx "docs-check" "$make_log" || fail "docs-only push skipped docs-check"
+grep -qx "docs-go-check" "$make_log" || fail "docs-only push skipped docs-go-check"
+grep -qx "resource-scripts-check" "$make_log" && fail "docs-only push ran resource-scripts-check"
 
 output=$(run_hook "refs/heads/main $code_sha refs/heads/main $base_sha")
 grep -qx "preflight" "$make_log" || fail "mixed docs/code push skipped preflight: $output"
@@ -83,5 +85,44 @@ grep -qx "preflight" "$make_log" || fail "unknown remote SHA skipped preflight: 
 (cd "$fixture" && CHORD_GATEWAY_HOOK_TEST_LOG="$make_log" PATH="$test_root/bin:$PATH" \
   "$hook" origin ssh://example.invalid/repo.git </dev/null) >/dev/null
 grep -qx "preflight" "$make_log" || fail "push without refs skipped preflight"
+
+# Tooling outside the Go gates runs only its own checks.
+git -C "$fixture" checkout -q "$docs_sha"
+mkdir -p "$fixture/scripts" "$fixture/.github/workflows"
+printf '#!/usr/bin/env bash\n' > "$fixture/scripts/helper.sh"
+printf 'name: test\n' > "$fixture/.github/workflows/test.yml"
+git -C "$fixture" add scripts/helper.sh .github/workflows/test.yml
+git -C "$fixture" commit -qm tooling
+tooling_sha=$(git -C "$fixture" rev-parse HEAD)
+output=$(run_hook "refs/heads/main $tooling_sha refs/heads/main $docs_sha")
+[[ "$output" == *"no Go-relevant changes"* ]] || fail "tooling-only push did not skip the Go gates: $output"
+grep -qx "resource-scripts-check" "$make_log" || fail "tooling-only push skipped resource-scripts-check"
+grep -qx "preflight" "$make_log" && fail "tooling-only push ran preflight"
+grep -qx "docs-check" "$make_log" && fail "tooling-only push ran docs-check"
+
+# The test-fast temp-dir helper, the Makefile, and config.example.yaml keep
+# the full gate.
+for go_path in scripts/test_tmpdir.sh Makefile config.example.yaml; do
+  git -C "$fixture" checkout -q "$tooling_sha"
+  mkdir -p "$fixture/$(dirname "$go_path")"
+  printf 'changed\n' > "$fixture/$go_path"
+  git -C "$fixture" add "$go_path"
+  git -C "$fixture" commit -qm "change $go_path"
+  go_sha=$(git -C "$fixture" rev-parse HEAD)
+  output=$(run_hook "refs/heads/main $go_sha refs/heads/main $tooling_sha")
+  grep -qx "preflight" "$make_log" || fail "$go_path change skipped preflight: $output"
+done
+
+# A push that adds no commits (here, a tag on a commit the remote already
+# has) has nothing new to check.
+git -C "$fixture" checkout -q "$tooling_sha"
+remote_repo="$test_root/remote.git"
+git init -q --bare "$remote_repo"
+git -C "$fixture" remote add origin "$remote_repo"
+git -C "$fixture" push -q --no-verify origin "$tooling_sha:refs/heads/main"
+git -C "$fixture" fetch -q origin
+git -C "$fixture" tag v9.9.9 "$tooling_sha"
+output=$(run_hook "refs/tags/v9.9.9 $tooling_sha refs/tags/v9.9.9 0000000000000000000000000000000000000000")
+[[ "$output" == *"no new commits to push"* && ! -s "$make_log" ]] || fail "push without new commits ran checks: $output"
 
 echo "pre-push hook gate selection tests passed"

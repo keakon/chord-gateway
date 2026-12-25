@@ -65,6 +65,17 @@ jobs:
       - name: Run docs checks
         run: make docs-check
 
+      # Go CI skips documentation-only pushes, so run the Go tests that read
+      # documentation files here.
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go documentation tests
+        run: make docs-go-check
+
   build:
     name: Build site
     runs-on: ubuntu-latest
