@@ -11,8 +11,8 @@ func TestDefaultVersionIsResolvedFromBuildMetadata(t *testing.T) {
 	if Version != "" {
 		t.Fatalf("Version = %q, want empty default before ldflags", Version)
 	}
-	if DefaultDevVersion != "v0.3.4-dev" {
-		t.Fatalf("DefaultDevVersion = %q, want %q", DefaultDevVersion, "v0.3.4-dev")
+	if DefaultDevVersion != "v0.4.0-dev" {
+		t.Fatalf("DefaultDevVersion = %q, want %q", DefaultDevVersion, "v0.4.0-dev")
 	}
 }
 

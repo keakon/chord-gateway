@@ -6,7 +6,7 @@
 
 - English: [CHANGELOG.md](./CHANGELOG.md)
 
-## 未发布
+## v0.4.0 – 2026-12-25
 
 ### 不兼容变更
 
