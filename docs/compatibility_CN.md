@@ -4,7 +4,7 @@ Chord Gateway 仍处于 1.0 之前版本。本文档记录当前**刻意保留**
 
 ## 所需的 `chord headless` 协议能力
 
-使用的 Chord 构建必须支持以下全部能力：
+请使用 Chord v0.9.0 或更高版本；会话接管、`/status` 工作流进度和权限自动拒绝通知依赖更早版本缺少的协议。使用的 Chord 构建必须支持以下全部能力：
 
 - 带单调递增 `seq` 的状态事件，以及 `input_result` 输入消费回执。
 - `confirm_resolved` 事件，包含 `request_id`、`tool_name`、`agent_id`，以及值为 `approved`、`denied`、`timeout` 或 `cancelled` 的 `outcome`。没有此事件时，gateway 中过期的确认操作可能仍可点击。

@@ -4,7 +4,7 @@
 
 ## 1. 安装 Chord 和网关
 
-先按 [Chord 官方安装说明](https://github.com/keakon/chord/blob/main/README_CN.md#三步完成设置)安装 Chord，完成首次配置向导并验证：
+先按 [Chord 官方安装说明](https://github.com/keakon/chord/blob/main/README_CN.md#三步完成设置)安装 Chord v0.9.0 或更高版本，完成首次配置向导并验证：
 
 ```bash
 chord --version

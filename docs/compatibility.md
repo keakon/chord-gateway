@@ -5,7 +5,7 @@ that are intentionally retained, plus the rule for cleaning them up.
 
 ## Required `chord headless` contract
 
-Use a Chord build that supports all of the following:
+Use Chord v0.9.0 or later. Session takeover, `/status` workflow progress and permission refusal notices need protocol that earlier releases lack. A Chord build must support all of the following:
 
 - Versioned envelopes with monotonic `seq` and `input_result` consumption receipts.
 - The `confirm_resolved` event with `request_id`, `tool_name`, `agent_id`, and an `outcome` of `approved`, `denied`, `timeout`, or `cancelled`. Without this event, expired confirmation controls may remain actionable in the gateway.

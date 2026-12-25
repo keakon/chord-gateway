@@ -60,7 +60,7 @@ Or build from a local checkout:
 go build -o chord-gateway .
 ```
 
-Install [Chord](https://github.com/keakon/chord#three-step-setup) separately and make sure `chord` is available in `PATH`, or set `chord_path` in the gateway config. Shell aliases are not supported for `chord_path` because the gateway executes the binary directly.
+Install [Chord](https://github.com/keakon/chord#three-step-setup) v0.9.0 or later separately and make sure `chord` is available in `PATH`, or set `chord_path` in the gateway config. Shell aliases are not supported for `chord_path` because the gateway executes the binary directly.
 
 Verify the installation:
 

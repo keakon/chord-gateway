@@ -4,7 +4,7 @@ Use this guide to connect one project to WeChat, Feishu, Telegram, WeCom, DingTa
 
 ## 1. Install Chord and the gateway
 
-Install [Chord](https://github.com/keakon/chord#three-step-setup), complete its setup wizard, and verify it first:
+Install [Chord](https://github.com/keakon/chord#three-step-setup) v0.9.0 or later, complete its setup wizard, and verify it first:
 
 ```bash
 chord --version

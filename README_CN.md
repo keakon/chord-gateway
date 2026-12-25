@@ -60,7 +60,7 @@ go install github.com/keakon/chord-gateway@latest
 go build -o chord-gateway .
 ```
 
-请先按 [Chord 官方安装说明](https://github.com/keakon/chord/blob/main/README_CN.md#三步完成设置)单独安装 Chord，并确保 `chord` 在 `PATH` 中可执行；也可以在网关配置中设置 `chord_path`。由于网关直接执行二进制文件，`chord_path` 不支持 shell alias。
+请先按 [Chord 官方安装说明](https://github.com/keakon/chord/blob/main/README_CN.md#三步完成设置)单独安装 Chord v0.9.0 或更高版本，并确保 `chord` 在 `PATH` 中可执行；也可以在网关配置中设置 `chord_path`。由于网关直接执行二进制文件，`chord_path` 不支持 shell alias。
 
 验证两个程序均可用：
 
